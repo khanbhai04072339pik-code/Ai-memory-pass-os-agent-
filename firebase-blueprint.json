@@ -1,0 +1,514 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User account profile, active subscription plan, and agent settings.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "authProvider": { "type": "string", "enum": ["google", "phone", "email"] },
+        "activePlan": { "type": "string", "enum": ["free", "pro", "ultra"] },
+        "activeModel": { "type": "string", "maxLength": 64 },
+        "voiceLanguage": { "type": "string", "enum": ["en-IN", "hi-IN", "hinglish"] },
+        "preferredVoice": { "type": "string", "maxLength": 64 },
+        "securityShieldAlwaysOn": { "type": "boolean" },
+        "callSecretaryEnabled": { "type": "boolean" },
+        "enabledApps": { "type": "object" },
+        "isSuspended": { "type": "boolean" },
+        "suspendedReason": { "type": "string", "maxLength": 300 },
+        "totalPromptTokens": { "type": "number" },
+        "totalCompletionTokens": { "type": "number" },
+        "totalTokensUsed": { "type": "number" },
+        "dailyTokenDate": { "type": "string", "maxLength": 20 },
+        "dailyTokensUsed": { "type": "number" },
+        "estimatedTokenCostInr": { "type": "number" },
+        "walletMessageCredits": { "type": "number" },
+        "walletMessagesConsumed": { "type": "number" },
+        "walletTokenBonus": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "authProvider", "activePlan", "activeModel", "voiceLanguage", "securityShieldAlwaysOn", "enabledApps", "createdAt", "updatedAt"]
+    },
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "A user-scoped chat conversation thread.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "An individual message inside a user chat thread.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "content": { "type": "string", "maxLength": 20000 },
+        "detectedLanguage": { "type": "string", "maxLength": 40 },
+        "modelUsed": { "type": "string", "maxLength": 64 },
+        "action": { "type": "object" },
+        "memorySaved": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "content", "createdAt", "updatedAt"]
+    },
+    "HisabEntry": {
+      "title": "HisabEntry",
+      "description": "An INR expense or income entry in Auto-Hisab.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 160 },
+        "amount": { "type": "number" },
+        "type": { "type": "string", "enum": ["expense", "income"] },
+        "category": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "amount", "type", "category", "createdAt"]
+    },
+    "NoteEntry": {
+      "title": "NoteEntry",
+      "description": "A personal note owned by the user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 160 },
+        "content": { "type": "string", "maxLength": 10000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "content", "createdAt", "updatedAt"]
+    },
+    "CodeSnippet": {
+      "title": "CodeSnippet",
+      "description": "A saved code snippet in the user Code Vault.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 160 },
+        "language": { "type": "string", "maxLength": 40 },
+        "code": { "type": "string", "maxLength": 50000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "language", "code", "createdAt"]
+    },
+    "MediaItem": {
+      "title": "MediaItem",
+      "description": "A media file metadata record stored in Firebase Storage & Firestore.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 160 },
+        "mediaType": { "type": "string", "enum": ["image", "video", "audio"] },
+        "summary": { "type": "string", "maxLength": 1000 },
+        "storagePath": { "type": "string", "maxLength": 500 },
+        "downloadUrl": { "type": "string", "maxLength": 2000 },
+        "mimeType": { "type": "string", "maxLength": 100 },
+        "sizeBytes": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "mediaType", "summary", "storagePath", "downloadUrl", "createdAt"]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Direct UPI & QR Code payment log for plan switches.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "plan": { "type": "string", "enum": ["free", "pro", "ultra"] },
+        "amountInr": { "type": "number" },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "paymentId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["verified", "downgraded"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "plan", "amountInr", "orderId", "paymentId", "status", "createdAt"]
+    },
+    "CallLog": {
+      "title": "CallLog",
+      "description": "Encrypted AI Call Secretary transcript, summary, and fraud scan log.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "callerNumber": { "type": "string", "maxLength": 40 },
+        "callerLabel": { "type": "string", "maxLength": 120 },
+        "riskLevel": { "type": "string", "enum": ["safe", "suspicious", "scam"] },
+        "fraudIndicators": { "type": "array" },
+        "encryptedSummary": { "type": "string", "maxLength": 4000 },
+        "encryptedTranscript": { "type": "string", "maxLength": 25000 },
+        "dismissedAlert": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "callerNumber", "callerLabel", "riskLevel", "fraudIndicators", "encryptedSummary", "encryptedTranscript", "dismissedAlert", "createdAt"]
+    },
+    "VoiceAlarm": {
+      "title": "VoiceAlarm",
+      "description": "Proactive voice alarm and lock-screen reminder synced across devices.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 160 },
+        "spokenMessage": { "type": "string", "maxLength": 500 },
+        "timeHHMM": { "type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" },
+        "repeatDaily": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
+        "lastTriggeredDate": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "spokenMessage", "timeHHMM", "repeatDaily", "enabled", "createdAt", "updatedAt"]
+    },
+    "PaymentSettings": {
+      "title": "PaymentSettings",
+      "description": "Admin-controlled live UPI ID, merchant name, plan pricing, QR mode, and payment switch.",
+      "type": "object",
+      "properties": {
+        "upiVpa": { "type": "string", "maxLength": 120 },
+        "merchantName": { "type": "string", "maxLength": 120 },
+        "proPriceInr": { "type": "number" },
+        "ultraPriceInr": { "type": "number" },
+        "paymentsEnabled": { "type": "boolean" },
+        "qrMode": { "type": "string", "enum": ["dynamic", "custom"] },
+        "customQrUrl": { "type": "string", "maxLength": 2000 },
+        "customQrStoragePath": { "type": "string", "maxLength": 500 },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["upiVpa", "merchantName", "proPriceInr", "ultraPriceInr", "paymentsEnabled", "qrMode", "updatedBy", "updatedAt"]
+    },
+    "PaymentVerificationRequest": {
+      "title": "PaymentVerificationRequest",
+      "description": "User-submitted UPI UTR and optional payment screenshot awaiting or processed by Super Admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "maxLength": 160 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "currentPlan": { "type": "string", "enum": ["free", "pro", "ultra"] },
+        "requestedPlan": { "type": "string", "enum": ["pro", "ultra"] },
+        "amountInr": { "type": "number" },
+        "transactionRef": { "type": "string", "maxLength": 128 },
+        "utrNumber": { "type": "string", "maxLength": 64 },
+        "promoCode": { "type": "string", "maxLength": 32 },
+        "discountPercent": { "type": "number" },
+        "screenshotUrl": { "type": "string", "maxLength": 2000 },
+        "screenshotStoragePath": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "adminNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "userEmail", "userName", "currentPlan", "requestedPlan", "amountInr", "transactionRef", "utrNumber", "status", "createdAt", "updatedAt"]
+    },
+    "PricingSettings": {
+      "title": "PricingSettings",
+      "description": "Real-time subscription plan pricing managed by Super Admin (config/pricingSettings).",
+      "type": "object",
+      "properties": {
+        "proPriceInr": { "type": "number" },
+        "ultraPriceInr": { "type": "number" },
+        "proSubtitle": { "type": "string", "maxLength": 160 },
+        "ultraSubtitle": { "type": "string", "maxLength": 160 },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["proPriceInr", "ultraPriceInr", "updatedBy", "updatedAt"]
+    },
+    "QuotaSettings": {
+      "title": "QuotaSettings",
+      "description": "User message rate-limiting & quota configuration (config/quotaSettings).",
+      "type": "object",
+      "properties": {
+        "enforced": { "type": "boolean" },
+        "limitScope": { "type": "string", "enum": ["daily", "hourly", "session"] },
+        "freeLimit": { "type": "number" },
+        "proLimit": { "type": "number" },
+        "ultraLimit": { "type": "number" },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["enforced", "limitScope", "freeLimit", "proLimit", "ultraLimit", "updatedBy", "updatedAt"]
+    },
+    "AppMasterSwitches": {
+      "title": "AppMasterSwitches",
+      "description": "Global 58-app master visibility and execution toggles (config/appMasterSwitches).",
+      "type": "object",
+      "properties": {
+        "apps": { "type": "object" },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["apps", "updatedBy", "updatedAt"]
+    },
+    "BroadcastAlert": {
+      "title": "BroadcastAlert",
+      "description": "Global broadcast notification banner displayed to all app users (config/broadcastAlert).",
+      "type": "object",
+      "properties": {
+        "active": { "type": "boolean" },
+        "title": { "type": "string", "maxLength": 120 },
+        "message": { "type": "string", "maxLength": 500 },
+        "severity": { "type": "string", "enum": ["info", "warning", "promo"] },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["active", "title", "message", "severity", "updatedBy", "updatedAt"]
+    },
+    "FeatureKillSwitch": {
+      "title": "FeatureKillSwitch",
+      "description": "Remote global kill-switches for major app capabilities (config/featureKillSwitch).",
+      "type": "object",
+      "properties": {
+        "liveVoiceMode": { "type": "boolean" },
+        "appAutomation58": { "type": "boolean" },
+        "callSecretary": { "type": "boolean" },
+        "voiceAlarms": { "type": "boolean" },
+        "codeVault": { "type": "boolean" },
+        "mediaVault": { "type": "boolean" },
+        "autoHisab": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["liveVoiceMode", "appAutomation58", "callSecretary", "voiceAlarms", "codeVault", "mediaVault", "autoHisab", "updatedBy", "updatedAt"]
+    },
+    "AiBehaviorSettings": {
+      "title": "AiBehaviorSettings",
+      "description": "Global AI response behavior, tone preset, and custom system prompt override (config/aiBehaviorSettings).",
+      "type": "object",
+      "properties": {
+        "tonePreset": { "type": "string", "enum": ["balanced", "hinglish_friendly", "executive_concise", "technical_expert", "formal_polite"] },
+        "systemPromptOverride": { "type": "string", "maxLength": 2000 },
+        "responseLength": { "type": "string", "enum": ["concise", "balanced", "detailed"] },
+        "enforceLanguage": { "type": "string", "enum": ["auto", "en-IN", "hi-IN", "hinglish"] },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tonePreset", "systemPromptOverride", "responseLength", "enforceLanguage", "updatedBy", "updatedAt"]
+    },
+    "PopupBanner": {
+      "title": "PopupBanner",
+      "description": "Rich announcement pop-up banner shown on user app launch (config/popupBanner).",
+      "type": "object",
+      "properties": {
+        "active": { "type": "boolean" },
+        "title": { "type": "string", "maxLength": 140 },
+        "message": { "type": "string", "maxLength": 600 },
+        "imageUrl": { "type": "string", "maxLength": 2000 },
+        "imageStoragePath": { "type": "string", "maxLength": 500 },
+        "ctaLabel": { "type": "string", "maxLength": 60 },
+        "ctaUrl": { "type": "string", "maxLength": 500 },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["active", "title", "message", "updatedBy", "updatedAt"]
+    },
+    "PromoCode": {
+      "title": "PromoCode",
+      "description": "Custom discount promo codes created by Super Admin.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 32 },
+        "discountPercent": { "type": "number" },
+        "applicablePlans": { "type": "string", "enum": ["all", "pro", "ultra"] },
+        "validUntil": { "type": "string", "maxLength": 20 },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "discountPercent", "applicablePlans", "validUntil", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Chronological audit trail of critical Super Admin actions.",
+      "type": "object",
+      "properties": {
+        "category": { "type": "string", "enum": ["pricing", "payment", "quota", "user", "broadcast", "apps", "promo", "features", "tone", "wallet", "roles", "keys", "popup", "export", "security"] },
+        "action": { "type": "string", "maxLength": 120 },
+        "details": { "type": "string", "maxLength": 500 },
+        "targetId": { "type": "string", "maxLength": 160 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["category", "action", "details", "actorEmail", "createdAt"]
+    },
+    "UserSession": {
+      "title": "UserSession",
+      "description": "Live active session & device inspector document per user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "deviceType": { "type": "string", "enum": ["Android APK", "Mobile Web", "Desktop Web"] },
+        "platform": { "type": "string", "maxLength": 120 },
+        "ipAddress": { "type": "string", "maxLength": 64 },
+        "currentAction": { "type": "string", "maxLength": 160 },
+        "activePlan": { "type": "string", "enum": ["free", "pro", "ultra"] },
+        "lastActiveAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "userName", "deviceType", "platform", "ipAddress", "currentAction", "activePlan", "lastActiveAt"]
+    },
+    "ScamReport": {
+      "title": "ScamReport",
+      "description": "Automated fraud and scam call detection event logged for Security Shield visibility.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "maxLength": 160 },
+        "callerNumber": { "type": "string", "maxLength": 40 },
+        "callerLabel": { "type": "string", "maxLength": 120 },
+        "riskLevel": { "type": "string", "enum": ["suspicious", "scam"] },
+        "fraudIndicators": { "type": "array" },
+        "summary": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "callerNumber", "callerLabel", "riskLevel", "fraudIndicators", "summary", "createdAt"]
+    },
+    "WalletTransaction": {
+      "title": "WalletTransaction",
+      "description": "Manual admin credit/debit ledger transaction for user AI message credits & bonus tokens.",
+      "type": "object",
+      "properties": {
+        "targetUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetEmail": { "type": "string", "maxLength": 160 },
+        "type": { "type": "string", "enum": ["credit", "debit"] },
+        "messageCreditsDelta": { "type": "number" },
+        "tokenBonusDelta": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 300 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["targetUid", "targetEmail", "type", "messageCreditsDelta", "tokenBonusDelta", "reason", "actorEmail", "createdAt"]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Delegated sub-admin role assignment managed strictly by primary Super Admin.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["super_admin", "support_admin", "finance_admin"] },
+        "label": { "type": "string", "maxLength": 100 },
+        "active": { "type": "boolean" },
+        "addedBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "role", "active", "addedBy", "createdAt", "updatedAt"]
+    },
+    "GlobalKillSwitch": {
+      "title": "GlobalKillSwitch",
+      "description": "Founder-only emergency full-app shutdown configuration stored at config/appKillSwitch.",
+      "type": "object",
+      "properties": {
+        "appShutdown": { "type": "boolean" },
+        "shutdownTitle": { "type": "string", "maxLength": 140 },
+        "shutdownMessage": { "type": "string", "maxLength": 500 },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["appShutdown", "shutdownTitle", "shutdownMessage", "updatedBy", "updatedAt"]
+    },
+    "GeminiKeyVaultBackup": {
+      "title": "GeminiKeyVaultBackup",
+      "description": "Founder-only AES-256-GCM encrypted backup blob of server Gemini API Key Vault slots (never contains plaintext keys).",
+      "type": "object",
+      "properties": {
+        "encryptedPayload": { "type": "string", "maxLength": 50000 },
+        "slotCount": { "type": "number" },
+        "activeSlotId": { "type": "string", "maxLength": 120 },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["encryptedPayload", "slotCount", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/config/{configId}": {
+      "schema": { "$ref": "#/entities/PaymentSettings" },
+      "description": "Global admin-controlled configuration docs: paymentSettings, pricingSettings, quotaSettings, appMasterSwitches, broadcastAlert, featureKillSwitch, appKillSwitch, aiBehaviorSettings, popupBanner."
+    },
+    "/paymentRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PaymentVerificationRequest" },
+      "description": "Real-time UPI UTR & payment screenshot verification queue."
+    },
+    "/promoCodes/{promoId}": {
+      "schema": { "$ref": "#/entities/PromoCode" },
+      "description": "Admin-generated discount promo codes."
+    },
+    "/adminAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Super Admin chronological audit log."
+    },
+    "/userSessions/{userId}": {
+      "schema": { "$ref": "#/entities/UserSession" },
+      "description": "Live user session heartbeat, IP, device type, and active screen state."
+    },
+    "/scamReports/{reportId}": {
+      "schema": { "$ref": "#/entities/ScamReport" },
+      "description": "Automated fraud & scam call shield telemetry reports."
+    },
+    "/walletTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/WalletTransaction" },
+      "description": "Manual admin wallet credit/debit transactions."
+    },
+    "/adminRoles/{roleId}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Multi-admin role hierarchy permissions keyed by lowercase email."
+    },
+    "/adminVault/{vaultId}": {
+      "schema": { "$ref": "#/entities/GeminiKeyVaultBackup" },
+      "description": "Founder-only encrypted Gemini API Key Vault backup document (geminiKeys)."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile, active plan, model routing, token metrics, wallet credits, and agent settings."
+    },
+    "/users/{userId}/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatSession" },
+      "description": "User chat conversation threads."
+    },
+    "/users/{userId}/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages belonging to a user chat thread."
+    },
+    "/users/{userId}/hisab/{entryId}": {
+      "schema": { "$ref": "#/entities/HisabEntry" },
+      "description": "Auto-Hisab expense and income records."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/NoteEntry" },
+      "description": "Personal notes."
+    },
+    "/users/{userId}/codeSnippets/{snippetId}": {
+      "schema": { "$ref": "#/entities/CodeSnippet" },
+      "description": "Saved code snippets in Code Vault."
+    },
+    "/users/{userId}/mediaItems/{mediaId}": {
+      "schema": { "$ref": "#/entities/MediaItem" },
+      "description": "Media Vault records backed by Firebase Storage."
+    },
+    "/users/{userId}/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/PaymentRecord" },
+      "description": "Direct UPI & QR Code payment records."
+    },
+    "/users/{userId}/callLogs/{callId}": {
+      "schema": { "$ref": "#/entities/CallLog" },
+      "description": "Encrypted AI Call Secretary transcripts and fraud scan logs."
+    },
+    "/users/{userId}/alarms/{alarmId}": {
+      "schema": { "$ref": "#/entities/VoiceAlarm" },
+      "description": "Proactive voice and lock-screen alarms."
+    }
+  }
+}

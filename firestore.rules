@@ -1,0 +1,804 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Global Helpers
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailDocId(id) {
+      return id is string && id.size() >= 5 && id.size() <= 160 &&
+        id.matches('^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedAccount() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.phone_number != null
+      );
+    }
+
+    function isOwner(userId) {
+      return isVerifiedAccount() && request.auth.uid == userId;
+    }
+
+    function isPrimarySuperAdmin() {
+      return isVerifiedAccount() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'khanbhai04072339pik@gmail.com';
+    }
+
+    function isDelegatedAdminInRoles(allowedRoles) {
+      return isVerifiedAccount() &&
+        request.auth.token.email is string &&
+        exists(/databases/$(database)/documents/adminRoles/$(request.auth.token.email.lower())) &&
+        get(/databases/$(database)/documents/adminRoles/$(request.auth.token.email.lower())).data.active == true &&
+        get(/databases/$(database)/documents/adminRoles/$(request.auth.token.email.lower())).data.role in allowedRoles;
+    }
+
+    function isAdmin() {
+      return isPrimarySuperAdmin() ||
+        isDelegatedAdminInRoles(['super_admin', 'support_admin', 'finance_admin']);
+    }
+
+    function isFullSuperAdmin() {
+      return isPrimarySuperAdmin() ||
+        isDelegatedAdminInRoles(['super_admin']);
+    }
+
+    function isFinanceOrSuperAdmin() {
+      return isPrimarySuperAdmin() ||
+        isDelegatedAdminInRoles(['super_admin', 'finance_admin']);
+    }
+
+    function isSupportOrSuperAdmin() {
+      return isPrimarySuperAdmin() ||
+        isDelegatedAdminInRoles(['super_admin', 'support_admin']);
+    }
+
+    function isValidEnabledApps(apps) {
+      return apps is map &&
+        apps.keys().hasAll(['WhatsApp', 'Instagram', 'Facebook', 'Twitter (X)', 'YouTube', 'Chrome', 'ChatGPT', 'Gemini']) &&
+        apps.keys().size() <= 75 &&
+        apps.keys().hasOnly([
+          'Zomato', 'Swiggy', 'Domino\'s Pizza', 'McDonald\'s', 'EatSure', 'Behrouz Biryani', 'Faasos', 'Magicpin',
+          'Blinkit', 'Zepto', 'Instamart (Swiggy)', 'BigBasket', 'Amazon Fresh', 'Flipkart Minutes', 'JioMart', 'Porter / Dunzo',
+          'Ola', 'Uber', 'Rapido', 'Namma Yatri', 'IRCTC Rail Connect', 'MakeMyTrip', 'Goibibo', 'Agoda', 'Booking.com', 'RedBus', 'Ixigo',
+          'Amazon', 'Flipkart', 'Myntra', 'Ajio', 'Meesho', 'Nykaa', 'Tata Cliq', 'FirstCry',
+          'PhonePe', 'Google Pay (GPay)', 'Paytm', 'CRED', 'BHIM UPI',
+          'YouTube', 'Instagram', 'WhatsApp', 'Telegram', 'Spotify', 'Netflix', 'Prime Video', 'Disney+ Hotstar', 'Truecaller', 'Facebook', 'Twitter (X)',
+          'Chrome', 'Gmail', 'Google Maps', 'Google Calendar', 'ChatGPT', 'Gemini', 'Lovable'
+        ]) &&
+        apps.WhatsApp is bool &&
+        apps.Instagram is bool &&
+        apps.Facebook is bool &&
+        apps['Twitter (X)'] is bool &&
+        apps.YouTube is bool &&
+        apps.Chrome is bool &&
+        apps.ChatGPT is bool &&
+        apps.Gemini is bool &&
+        (!('Lovable' in apps) || apps.Lovable is bool);
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'name', 'authProvider', 'activePlan', 'activeModel',
+          'voiceLanguage', 'securityShieldAlwaysOn', 'enabledApps', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'name', 'email', 'phone', 'authProvider', 'activePlan', 'activeModel',
+          'voiceLanguage', 'preferredVoice', 'securityShieldAlwaysOn', 'callSecretaryEnabled', 'enabledApps',
+          'isSuspended', 'suspendedReason',
+          'totalPromptTokens', 'totalCompletionTokens', 'totalTokensUsed', 'dailyTokenDate', 'dailyTokensUsed', 'estimatedTokenCostInr',
+          'walletMessageCredits', 'walletMessagesConsumed', 'walletTokenBonus',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 120 &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 32)) &&
+        data.authProvider in ['google', 'phone', 'email'] &&
+        data.activePlan in ['free', 'pro', 'ultra'] &&
+        data.activeModel is string && data.activeModel.size() > 0 && data.activeModel.size() <= 64 &&
+        data.voiceLanguage in ['en-IN', 'hi-IN', 'hinglish'] &&
+        (!('preferredVoice' in data) || (data.preferredVoice is string && data.preferredVoice.size() > 0 && data.preferredVoice.size() <= 64)) &&
+        data.securityShieldAlwaysOn is bool &&
+        (!('callSecretaryEnabled' in data) || data.callSecretaryEnabled is bool) &&
+        (!('isSuspended' in data) || data.isSuspended is bool) &&
+        (!('suspendedReason' in data) || (data.suspendedReason is string && data.suspendedReason.size() <= 300)) &&
+        (!('totalPromptTokens' in data) || (data.totalPromptTokens is number && data.totalPromptTokens >= 0)) &&
+        (!('totalCompletionTokens' in data) || (data.totalCompletionTokens is number && data.totalCompletionTokens >= 0)) &&
+        (!('totalTokensUsed' in data) || (data.totalTokensUsed is number && data.totalTokensUsed >= 0)) &&
+        (!('dailyTokenDate' in data) || (data.dailyTokenDate is string && data.dailyTokenDate.size() <= 20)) &&
+        (!('dailyTokensUsed' in data) || (data.dailyTokensUsed is number && data.dailyTokensUsed >= 0)) &&
+        (!('estimatedTokenCostInr' in data) || (data.estimatedTokenCostInr is number && data.estimatedTokenCostInr >= 0)) &&
+        (!('walletMessageCredits' in data) || (data.walletMessageCredits is number && data.walletMessageCredits >= 0 && data.walletMessageCredits <= 1000000)) &&
+        (!('walletMessagesConsumed' in data) || (data.walletMessagesConsumed is number && data.walletMessagesConsumed >= 0 && data.walletMessagesConsumed <= 1000000)) &&
+        (!('walletTokenBonus' in data) || (data.walletTokenBonus is number && data.walletTokenBonus >= 0 && data.walletTokenBonus <= 100000000)) &&
+        isValidEnabledApps(data.enabledApps) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChatSession(data, userId) {
+      return data.keys().hasAll(['uid', 'title', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'title', 'createdAt', 'updatedAt']) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, userId) {
+      return data.keys().hasAll(['uid', 'role', 'content', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'role', 'content', 'detectedLanguage', 'modelUsed', 'action', 'memorySaved', 'createdAt', 'updatedAt']) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.role in ['user', 'assistant'] &&
+        data.content is string && data.content.size() > 0 && data.content.size() <= 20000 &&
+        (!('detectedLanguage' in data) || (data.detectedLanguage is string && data.detectedLanguage.size() <= 40)) &&
+        (!('modelUsed' in data) || (data.modelUsed is string && data.modelUsed.size() <= 64)) &&
+        (!('action' in data) || data.action is map) &&
+        (!('memorySaved' in data) || data.memorySaved is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidHisabEntry(data, userId) {
+      return data.keys().hasAll(['uid', 'title', 'amount', 'type', 'category', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'title', 'amount', 'type', 'category', 'createdAt']) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 160 &&
+        data.amount is number && data.amount > 0 && data.amount <= 100000000 &&
+        data.type in ['expense', 'income'] &&
+        data.category is string && data.category.size() > 0 && data.category.size() <= 64 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidNoteEntry(data, userId) {
+      return data.keys().hasAll(['uid', 'title', 'content', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'title', 'content', 'createdAt', 'updatedAt']) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 160 &&
+        data.content is string && data.content.size() > 0 && data.content.size() <= 10000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCodeSnippet(data, userId) {
+      return data.keys().hasAll(['uid', 'title', 'language', 'code', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'title', 'language', 'code', 'createdAt']) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 160 &&
+        data.language is string && data.language.size() > 0 && data.language.size() <= 40 &&
+        data.code is string && data.code.size() > 0 && data.code.size() <= 50000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMediaItem(data, userId) {
+      return data.keys().hasAll(['uid', 'title', 'mediaType', 'summary', 'storagePath', 'downloadUrl', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'title', 'mediaType', 'summary', 'storagePath', 'downloadUrl', 'mimeType', 'sizeBytes', 'createdAt']) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 160 &&
+        data.mediaType in ['image', 'video', 'audio'] &&
+        data.summary is string && data.summary.size() > 0 && data.summary.size() <= 1000 &&
+        data.storagePath is string && data.storagePath.size() > 0 && data.storagePath.size() <= 500 &&
+        data.downloadUrl is string && data.downloadUrl.size() > 0 && data.downloadUrl.size() <= 2000 &&
+        (!('mimeType' in data) || (data.mimeType is string && data.mimeType.size() <= 100)) &&
+        (!('sizeBytes' in data) || (data.sizeBytes is number && data.sizeBytes >= 0)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPaymentRecord(data, userId) {
+      return data.keys().hasAll(['uid', 'plan', 'amountInr', 'orderId', 'paymentId', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'plan', 'amountInr', 'orderId', 'paymentId', 'status', 'createdAt']) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.plan in ['free', 'pro', 'ultra'] &&
+        data.amountInr is number && data.amountInr >= 0 && data.amountInr <= 10000 &&
+        data.orderId is string && data.orderId.size() > 0 && data.orderId.size() <= 128 &&
+        data.paymentId is string && data.paymentId.size() > 0 && data.paymentId.size() <= 128 &&
+        data.status in ['verified', 'downgraded'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCallLog(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'callerNumber', 'callerLabel', 'riskLevel', 'fraudIndicators',
+          'encryptedSummary', 'encryptedTranscript', 'dismissedAlert', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'callerNumber', 'callerLabel', 'riskLevel', 'fraudIndicators',
+          'encryptedSummary', 'encryptedTranscript', 'dismissedAlert', 'createdAt'
+        ]) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.callerNumber is string && data.callerNumber.size() > 0 && data.callerNumber.size() <= 40 &&
+        data.callerLabel is string && data.callerLabel.size() > 0 && data.callerLabel.size() <= 120 &&
+        data.riskLevel in ['safe', 'suspicious', 'scam'] &&
+        data.fraudIndicators is list && data.fraudIndicators.size() <= 12 &&
+        (data.fraudIndicators.size() == 0 || data.fraudIndicators[0] is string) &&
+        data.encryptedSummary is string && data.encryptedSummary.size() > 0 && data.encryptedSummary.size() <= 4000 &&
+        data.encryptedTranscript is string && data.encryptedTranscript.size() > 0 && data.encryptedTranscript.size() <= 25000 &&
+        data.dismissedAlert is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidVoiceAlarm(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'title', 'spokenMessage', 'timeHHMM', 'repeatDaily', 'enabled', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'title', 'spokenMessage', 'timeHHMM', 'repeatDaily', 'enabled', 'lastTriggeredDate', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 160 &&
+        data.spokenMessage is string && data.spokenMessage.size() > 0 && data.spokenMessage.size() <= 500 &&
+        data.timeHHMM is string && data.timeHHMM.matches('^([01]\\d|2[0-3]):[0-5]\\d$') &&
+        data.repeatDaily is bool &&
+        data.enabled is bool &&
+        (!('lastTriggeredDate' in data) || (data.lastTriggeredDate is string && data.lastTriggeredDate.size() <= 20)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentSettings(data) {
+      return data.keys().hasAll([
+          'upiVpa', 'merchantName', 'proPriceInr', 'ultraPriceInr',
+          'paymentsEnabled', 'qrMode', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'upiVpa', 'merchantName', 'proPriceInr', 'ultraPriceInr',
+          'paymentsEnabled', 'qrMode', 'customQrUrl', 'customQrStoragePath',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        data.upiVpa is string && data.upiVpa.size() > 2 && data.upiVpa.size() <= 120 &&
+        data.merchantName is string && data.merchantName.size() > 0 && data.merchantName.size() <= 120 &&
+        data.proPriceInr is number && data.proPriceInr >= 1 && data.proPriceInr <= 100000 &&
+        data.ultraPriceInr is number && data.ultraPriceInr >= 1 && data.ultraPriceInr <= 100000 &&
+        data.paymentsEnabled is bool &&
+        data.qrMode in ['dynamic', 'custom'] &&
+        (!('customQrUrl' in data) || (data.customQrUrl is string && data.customQrUrl.size() <= 2000)) &&
+        (!('customQrStoragePath' in data) || (data.customQrStoragePath is string && data.customQrStoragePath.size() <= 500)) &&
+        data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 160 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentRequest(data) {
+      return data.keys().hasAll([
+          'uid', 'userEmail', 'userName', 'currentPlan', 'requestedPlan',
+          'amountInr', 'transactionRef', 'utrNumber', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'userEmail', 'userName', 'currentPlan', 'requestedPlan',
+          'amountInr', 'transactionRef', 'utrNumber', 'screenshotUrl', 'screenshotStoragePath',
+          'promoCode', 'discountPercent', 'status', 'adminNote', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.userEmail is string && data.userEmail.size() <= 160 &&
+        data.userName is string && data.userName.size() > 0 && data.userName.size() <= 120 &&
+        data.currentPlan in ['free', 'pro', 'ultra'] &&
+        data.requestedPlan in ['pro', 'ultra'] &&
+        data.amountInr is number && data.amountInr >= 1 && data.amountInr <= 100000 &&
+        data.transactionRef is string && data.transactionRef.size() > 0 && data.transactionRef.size() <= 128 &&
+        data.utrNumber is string && data.utrNumber.size() <= 64 &&
+        (!('screenshotUrl' in data) || (data.screenshotUrl is string && data.screenshotUrl.size() <= 2000)) &&
+        (!('screenshotStoragePath' in data) || (data.screenshotStoragePath is string && data.screenshotStoragePath.size() <= 500)) &&
+        (!('promoCode' in data) || (data.promoCode is string && data.promoCode.size() <= 32)) &&
+        (!('discountPercent' in data) || (data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 95)) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPricingSettings(data) {
+      return data.keys().hasAll(['proPriceInr', 'ultraPriceInr', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['proPriceInr', 'ultraPriceInr', 'proSubtitle', 'ultraSubtitle', 'updatedBy', 'updatedAt']) &&
+        data.proPriceInr is number && data.proPriceInr >= 1 && data.proPriceInr <= 100000 &&
+        data.ultraPriceInr is number && data.ultraPriceInr >= 1 && data.ultraPriceInr <= 100000 &&
+        (!('proSubtitle' in data) || (data.proSubtitle is string && data.proSubtitle.size() <= 160)) &&
+        (!('ultraSubtitle' in data) || (data.ultraSubtitle is string && data.ultraSubtitle.size() <= 160)) &&
+        data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 160 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidQuotaSettings(data) {
+      return data.keys().hasAll(['enforced', 'limitScope', 'freeLimit', 'proLimit', 'ultraLimit', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['enforced', 'limitScope', 'freeLimit', 'proLimit', 'ultraLimit', 'updatedBy', 'updatedAt']) &&
+        data.enforced is bool &&
+        data.limitScope in ['daily', 'hourly', 'session'] &&
+        data.freeLimit is number && data.freeLimit >= 1 && data.freeLimit <= 10000 &&
+        data.proLimit is number && data.proLimit >= 1 && data.proLimit <= 10000 &&
+        data.ultraLimit is number && data.ultraLimit >= 1 && data.ultraLimit <= 10000 &&
+        data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 160 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAppMasterSwitches(data) {
+      return data.keys().hasAll(['apps', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['apps', 'updatedBy', 'updatedAt']) &&
+        isValidEnabledApps(data.apps) &&
+        data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 160 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBroadcastAlert(data) {
+      return data.keys().hasAll(['active', 'title', 'message', 'severity', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['active', 'title', 'message', 'severity', 'updatedBy', 'updatedAt']) &&
+        data.active is bool &&
+        data.title is string && data.title.size() <= 120 &&
+        data.message is string && data.message.size() <= 500 &&
+        data.severity in ['info', 'warning', 'promo'] &&
+        data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 160 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFeatureKillSwitch(data) {
+      return data.keys().hasAll([
+          'liveVoiceMode', 'appAutomation58', 'callSecretary', 'voiceAlarms',
+          'codeVault', 'mediaVault', 'autoHisab', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'liveVoiceMode', 'appAutomation58', 'callSecretary', 'voiceAlarms',
+          'codeVault', 'mediaVault', 'autoHisab', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.liveVoiceMode is bool &&
+        data.appAutomation58 is bool &&
+        data.callSecretary is bool &&
+        data.voiceAlarms is bool &&
+        data.codeVault is bool &&
+        data.mediaVault is bool &&
+        data.autoHisab is bool &&
+        data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 160 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGlobalKillSwitch(data) {
+      return data.keys().hasAll([
+          'appShutdown', 'shutdownTitle', 'shutdownMessage', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'appShutdown', 'shutdownTitle', 'shutdownMessage', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.appShutdown is bool &&
+        data.shutdownTitle is string && data.shutdownTitle.size() > 0 && data.shutdownTitle.size() <= 140 &&
+        data.shutdownMessage is string && data.shutdownMessage.size() > 0 && data.shutdownMessage.size() <= 500 &&
+        data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 160 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAiBehaviorSettings(data) {
+      return data.keys().hasAll(['tonePreset', 'systemPromptOverride', 'responseLength', 'enforceLanguage', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['tonePreset', 'systemPromptOverride', 'responseLength', 'enforceLanguage', 'updatedBy', 'updatedAt']) &&
+        data.tonePreset in ['balanced', 'hinglish_friendly', 'executive_concise', 'technical_expert', 'formal_polite'] &&
+        data.systemPromptOverride is string && data.systemPromptOverride.size() <= 2000 &&
+        data.responseLength in ['concise', 'balanced', 'detailed'] &&
+        data.enforceLanguage in ['auto', 'en-IN', 'hi-IN', 'hinglish'] &&
+        data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 160 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPopupBanner(data) {
+      return data.keys().hasAll(['active', 'title', 'message', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['active', 'title', 'message', 'imageUrl', 'imageStoragePath', 'ctaLabel', 'ctaUrl', 'updatedBy', 'updatedAt']) &&
+        data.active is bool &&
+        data.title is string && data.title.size() <= 140 &&
+        data.message is string && data.message.size() <= 600 &&
+        (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2000)) &&
+        (!('imageStoragePath' in data) || (data.imageStoragePath is string && data.imageStoragePath.size() <= 500)) &&
+        (!('ctaLabel' in data) || (data.ctaLabel is string && data.ctaLabel.size() <= 60)) &&
+        (!('ctaUrl' in data) || (data.ctaUrl is string && data.ctaUrl.size() <= 500)) &&
+        data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 160 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPromoCode(data) {
+      return data.keys().hasAll(['code', 'discountPercent', 'applicablePlans', 'validUntil', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'discountPercent', 'applicablePlans', 'validUntil', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 32 && data.code.matches('^[A-Z0-9_\\-]+$') &&
+        data.discountPercent is number && data.discountPercent >= 1 && data.discountPercent <= 95 &&
+        data.applicablePlans in ['all', 'pro', 'ultra'] &&
+        data.validUntil is string && data.validUntil.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.active is bool &&
+        data.createdBy is string && data.createdBy.size() > 0 && data.createdBy.size() <= 160 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminAuditLog(data) {
+      return data.keys().hasAll(['category', 'action', 'details', 'actorEmail', 'createdAt']) &&
+        data.keys().hasOnly(['category', 'action', 'details', 'targetId', 'actorEmail', 'createdAt']) &&
+        data.category in ['pricing', 'payment', 'quota', 'user', 'broadcast', 'apps', 'promo', 'features', 'tone', 'wallet', 'roles', 'keys', 'popup', 'export', 'security'] &&
+        data.action is string && data.action.size() > 0 && data.action.size() <= 120 &&
+        data.details is string && data.details.size() > 0 && data.details.size() <= 500 &&
+        (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 160)) &&
+        data.actorEmail is string && data.actorEmail.size() > 0 && data.actorEmail.size() <= 160 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserSession(data, userId) {
+      return data.keys().hasAll(['uid', 'userName', 'deviceType', 'platform', 'ipAddress', 'currentAction', 'activePlan', 'lastActiveAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'userName', 'deviceType', 'platform', 'ipAddress', 'currentAction', 'activePlan', 'lastActiveAt']) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+        data.userName is string && data.userName.size() > 0 && data.userName.size() <= 120 &&
+        data.deviceType in ['Android APK', 'Mobile Web', 'Desktop Web'] &&
+        data.platform is string && data.platform.size() > 0 && data.platform.size() <= 120 &&
+        data.ipAddress is string && data.ipAddress.size() > 0 && data.ipAddress.size() <= 64 &&
+        data.currentAction is string && data.currentAction.size() > 0 && data.currentAction.size() <= 160 &&
+        data.activePlan in ['free', 'pro', 'ultra'] &&
+        data.lastActiveAt is timestamp;
+    }
+
+    function isValidScamReport(data) {
+      return data.keys().hasAll(['uid', 'callerNumber', 'callerLabel', 'riskLevel', 'fraudIndicators', 'summary', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'userEmail', 'callerNumber', 'callerLabel', 'riskLevel', 'fraudIndicators', 'summary', 'createdAt']) &&
+        isValidId(data.uid) &&
+        (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 160)) &&
+        data.callerNumber is string && data.callerNumber.size() > 0 && data.callerNumber.size() <= 40 &&
+        data.callerLabel is string && data.callerLabel.size() > 0 && data.callerLabel.size() <= 120 &&
+        data.riskLevel in ['suspicious', 'scam'] &&
+        data.fraudIndicators is list && data.fraudIndicators.size() <= 12 &&
+        (data.fraudIndicators.size() == 0 || data.fraudIndicators[0] is string) &&
+        data.summary is string && data.summary.size() > 0 && data.summary.size() <= 1000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidWalletTransaction(data) {
+      return data.keys().hasAll(['targetUid', 'targetEmail', 'type', 'messageCreditsDelta', 'tokenBonusDelta', 'reason', 'actorEmail', 'createdAt']) &&
+        data.keys().hasOnly(['targetUid', 'targetEmail', 'type', 'messageCreditsDelta', 'tokenBonusDelta', 'reason', 'actorEmail', 'createdAt']) &&
+        isValidId(data.targetUid) &&
+        data.targetEmail is string && data.targetEmail.size() <= 160 &&
+        data.type in ['credit', 'debit'] &&
+        data.messageCreditsDelta is number && data.messageCreditsDelta >= -1000000 && data.messageCreditsDelta <= 1000000 &&
+        data.tokenBonusDelta is number && data.tokenBonusDelta >= -100000000 && data.tokenBonusDelta <= 100000000 &&
+        data.reason is string && data.reason.size() > 0 && data.reason.size() <= 300 &&
+        data.actorEmail is string && data.actorEmail.size() > 0 && data.actorEmail.size() <= 160 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAdminRole(data, roleId) {
+      return data.keys().hasAll(['email', 'role', 'active', 'addedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'role', 'label', 'active', 'addedBy', 'createdAt', 'updatedAt']) &&
+        data.email is string && data.email.lower() == roleId &&
+        data.role in ['super_admin', 'support_admin', 'finance_admin'] &&
+        (!('label' in data) || (data.label is string && data.label.size() <= 100)) &&
+        data.active is bool &&
+        data.addedBy is string && data.addedBy.size() > 0 && data.addedBy.size() <= 160 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidConfigPayload(configId, data) {
+      return (configId == 'paymentSettings' && isValidPaymentSettings(data)) ||
+        (configId == 'pricingSettings' && isValidPricingSettings(data)) ||
+        (configId == 'quotaSettings' && isValidQuotaSettings(data)) ||
+        (configId == 'appMasterSwitches' && isValidAppMasterSwitches(data)) ||
+        (configId == 'broadcastAlert' && isValidBroadcastAlert(data)) ||
+        (configId == 'featureKillSwitch' && isValidFeatureKillSwitch(data)) ||
+        (configId == 'appKillSwitch' && isValidGlobalKillSwitch(data)) ||
+        (configId == 'aiBehaviorSettings' && isValidAiBehaviorSettings(data)) ||
+        (configId == 'popupBanner' && isValidPopupBanner(data));
+    }
+
+    function isValidGeminiKeyVaultBackup(data) {
+      return data.keys().hasAll(['encryptedPayload', 'slotCount', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['encryptedPayload', 'slotCount', 'activeSlotId', 'updatedBy', 'updatedAt']) &&
+        data.encryptedPayload is string && data.encryptedPayload.size() >= 10 && data.encryptedPayload.size() <= 50000 &&
+        data.slotCount is number && data.slotCount >= 0 && data.slotCount <= 200 &&
+        (!('activeSlotId' in data) || (data.activeSlotId is string && data.activeSlotId.size() <= 120)) &&
+        data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 160 &&
+        data.updatedAt is timestamp;
+    }
+
+    // Connection health check path
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Multi-Admin Role Delegation (strictly managed by primary Super Admin Khanbhai04072339pik@gmail.com)
+    match /adminRoles/{roleId} {
+      allow list: if isPrimarySuperAdmin();
+      allow get: if isValidEmailDocId(roleId) && (
+        isPrimarySuperAdmin() ||
+        (isVerifiedAccount() && request.auth.token.email is string && request.auth.token.email.lower() == roleId)
+      );
+      allow create: if isValidEmailDocId(roleId) && isPrimarySuperAdmin() &&
+        isValidAdminRole(incoming(), roleId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidEmailDocId(roleId) && isPrimarySuperAdmin() &&
+        isValidAdminRole(incoming(), roleId) &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidEmailDocId(roleId) && isPrimarySuperAdmin();
+    }
+
+    // Founder-only encrypted Key Vault backup (stores AES-256-GCM ciphertext only, never raw keys)
+    match /adminVault/{vaultId} {
+      allow get: if isValidId(vaultId) && vaultId == 'geminiKeys' && isPrimarySuperAdmin();
+      allow create: if isValidId(vaultId) && vaultId == 'geminiKeys' && isPrimarySuperAdmin() &&
+        isValidGeminiKeyVaultBackup(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(vaultId) && vaultId == 'geminiKeys' && isPrimarySuperAdmin() &&
+        isValidGeminiKeyVaultBackup(incoming()) &&
+        incoming().updatedAt == request.time;
+    }
+
+    function canWriteConfigDoc(configId) {
+      return (configId == 'appKillSwitch' && isPrimarySuperAdmin()) ||
+        (configId in ['paymentSettings', 'pricingSettings'] && isFinanceOrSuperAdmin()) ||
+        (configId in ['quotaSettings', 'appMasterSwitches', 'broadcastAlert', 'featureKillSwitch', 'aiBehaviorSettings', 'popupBanner'] && isAdmin());
+    }
+
+    // Global Admin-controlled configuration documents
+    match /config/{configId} {
+      allow get: if isValidId(configId) &&
+        configId in ['paymentSettings', 'pricingSettings', 'quotaSettings', 'appMasterSwitches', 'broadcastAlert', 'featureKillSwitch', 'appKillSwitch', 'aiBehaviorSettings', 'popupBanner'] &&
+        (isVerifiedAccount() || isAdmin());
+      allow create: if isValidId(configId) && canWriteConfigDoc(configId) &&
+        isValidConfigPayload(configId, incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(configId) && canWriteConfigDoc(configId) &&
+        isValidConfigPayload(configId, incoming()) &&
+        incoming().updatedAt == request.time;
+    }
+
+    // Admin-generated Promo Codes
+    match /promoCodes/{promoId} {
+      allow list: if isAdmin();
+      allow get: if isValidId(promoId) && (isAdmin() || (isVerifiedAccount() && existing().active == true));
+      allow create: if isValidId(promoId) && isFinanceOrSuperAdmin() &&
+        isValidPromoCode(incoming()) &&
+        incoming().code == promoId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(promoId) && isFinanceOrSuperAdmin() &&
+        isValidPromoCode(incoming()) &&
+        incoming().code == existing().code &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(promoId) && isFinanceOrSuperAdmin();
+    }
+
+    // Super Admin Audit Logs
+    match /adminAuditLogs/{logId} {
+      allow list: if isAdmin();
+      allow get: if isValidId(logId) && isAdmin();
+      allow create: if isValidId(logId) && isAdmin() &&
+        isValidAdminAuditLog(incoming()) &&
+        incoming().createdAt == request.time;
+    }
+
+    // Live User Session & Device Inspector
+    match /userSessions/{userId} {
+      allow list: if isAdmin() || (isVerifiedAccount() && existing().uid == request.auth.uid);
+      allow get: if isValidId(userId) && (isOwner(userId) || isSupportOrSuperAdmin());
+      allow create: if isValidId(userId) && isOwner(userId) &&
+        isValidUserSession(incoming(), userId) &&
+        incoming().lastActiveAt == request.time;
+      allow update: if isValidId(userId) && isOwner(userId) &&
+        isValidUserSession(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().lastActiveAt == request.time;
+    }
+
+    // Automated Fraud & Scam Shield Logs
+    match /scamReports/{reportId} {
+      allow list: if isAdmin() || (isVerifiedAccount() && existing().uid == request.auth.uid);
+      allow get: if isValidId(reportId) && (isSupportOrSuperAdmin() || (isVerifiedAccount() && existing().uid == request.auth.uid));
+      allow create: if isValidId(reportId) && isVerifiedAccount() &&
+        isValidScamReport(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow delete: if isValidId(reportId) && isFullSuperAdmin();
+    }
+
+    // Wallet Credit / Debit Transaction Ledger
+    match /walletTransactions/{txId} {
+      allow list: if isAdmin() || (isVerifiedAccount() && existing().targetUid == request.auth.uid);
+      allow get: if isValidId(txId) && (isFinanceOrSuperAdmin() || (isVerifiedAccount() && existing().targetUid == request.auth.uid));
+      allow create: if isValidId(txId) && isFinanceOrSuperAdmin() &&
+        isValidWalletTransaction(incoming()) &&
+        incoming().createdAt == request.time;
+    }
+
+    // Real-time UPI UTR & Payment Screenshot Verification Queue
+    match /paymentRequests/{requestId} {
+      allow list: if isAdmin() || (isVerifiedAccount() && existing().uid == request.auth.uid);
+      allow get: if isValidId(requestId) && (isAdmin() || (isVerifiedAccount() && existing().uid == request.auth.uid));
+      allow create: if isValidId(requestId) && isVerifiedAccount() &&
+        isValidPaymentRequest(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId) && isAdmin() &&
+        isValidPaymentRequest(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+      allow delete: if isValidId(requestId) && isFullSuperAdmin();
+    }
+
+    // User profile & subcollections
+    match /users/{userId} {
+      allow list: if isAdmin();
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create: if isValidId(userId) && isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().activePlan == 'free' &&
+        (!('isSuspended' in incoming()) || incoming().isSuspended == false) &&
+        (!('walletMessageCredits' in incoming()) || incoming().walletMessageCredits == 0) &&
+        (!('walletMessagesConsumed' in incoming()) || incoming().walletMessagesConsumed == 0) &&
+        (!('walletTokenBonus' in incoming()) || incoming().walletTokenBonus == 0) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isAdmin() && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['activePlan', 'activeModel', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['isSuspended', 'suspendedReason', 'updatedAt']) ||
+            (isFinanceOrSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['walletMessageCredits', 'walletTokenBonus', 'updatedAt']))
+          )) ||
+          (isOwner(userId) && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['voiceLanguage', 'preferredVoice', 'securityShieldAlwaysOn', 'callSecretaryEnabled', 'enabledApps', 'updatedAt']) ||
+            (incoming().activePlan == 'free' && incoming().diff(existing()).affectedKeys().hasOnly(['activePlan', 'activeModel', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'phone', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['totalPromptTokens', 'totalCompletionTokens', 'totalTokensUsed', 'dailyTokenDate', 'dailyTokensUsed', 'estimatedTokenCostInr', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['walletMessagesConsumed', 'updatedAt'])
+          ))
+        );
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /chats/{chatId} {
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(chatId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(chatId) && isOwner(userId) &&
+          isValidChatSession(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(chatId) && isOwner(userId) &&
+          isValidChatSession(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']);
+        allow delete: if isValidId(chatId) && isOwner(userId) && existing().uid == request.auth.uid;
+
+        match /messages/{messageId} {
+          allow list: if isValidId(chatId) && isOwner(userId) && existing().uid == request.auth.uid;
+          allow get: if isValidId(chatId) && isValidId(messageId) && isOwner(userId) && existing().uid == request.auth.uid &&
+            get(/databases/$(database)/documents/users/$(userId)/chats/$(chatId)).data.uid == request.auth.uid;
+          allow create: if isValidId(chatId) && isValidId(messageId) && isOwner(userId) &&
+            isValidChatMessage(incoming(), userId) &&
+            exists(/databases/$(database)/documents/users/$(userId)/chats/$(chatId)) &&
+            get(/databases/$(database)/documents/users/$(userId)/chats/$(chatId)).data.uid == request.auth.uid &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time;
+          allow update: if isValidId(chatId) && isValidId(messageId) && isOwner(userId) &&
+            isValidChatMessage(incoming(), userId) &&
+            incoming().uid == existing().uid &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['action', 'updatedAt']);
+          allow delete: if isValidId(chatId) && isValidId(messageId) && isOwner(userId) && existing().uid == request.auth.uid;
+        }
+      }
+
+      match /hisab/{entryId} {
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(entryId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(entryId) && isOwner(userId) &&
+          isValidHisabEntry(incoming(), userId) &&
+          incoming().createdAt == request.time;
+        allow delete: if isValidId(entryId) && isOwner(userId) && existing().uid == request.auth.uid;
+      }
+
+      match /notes/{noteId} {
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(noteId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(noteId) && isOwner(userId) &&
+          isValidNoteEntry(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(noteId) && isOwner(userId) &&
+          isValidNoteEntry(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'updatedAt']);
+        allow delete: if isValidId(noteId) && isOwner(userId) && existing().uid == request.auth.uid;
+      }
+
+      match /codeSnippets/{snippetId} {
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(snippetId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(snippetId) && isOwner(userId) &&
+          isValidCodeSnippet(incoming(), userId) &&
+          incoming().createdAt == request.time;
+        allow delete: if isValidId(snippetId) && isOwner(userId) && existing().uid == request.auth.uid;
+      }
+
+      match /mediaItems/{mediaId} {
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(mediaId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(mediaId) && isOwner(userId) &&
+          isValidMediaItem(incoming(), userId) &&
+          incoming().createdAt == request.time;
+        allow delete: if isValidId(mediaId) && isOwner(userId) && existing().uid == request.auth.uid;
+      }
+
+      match /payments/{paymentId} {
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(paymentId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(paymentId) && isOwner(userId) &&
+          isValidPaymentRecord(incoming(), userId) &&
+          incoming().createdAt == request.time;
+      }
+
+      match /callLogs/{callId} {
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(callId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(callId) && isOwner(userId) &&
+          isValidCallLog(incoming(), userId) &&
+          incoming().createdAt == request.time;
+        allow update: if isValidId(callId) && isOwner(userId) &&
+          isValidCallLog(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['dismissedAlert']);
+        allow delete: if isValidId(callId) && isOwner(userId) && existing().uid == request.auth.uid;
+      }
+
+      match /alarms/{alarmId} {
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(alarmId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(alarmId) && isOwner(userId) &&
+          isValidVoiceAlarm(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(alarmId) && isOwner(userId) &&
+          isValidVoiceAlarm(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'repeatDaily', 'timeHHMM', 'title', 'spokenMessage', 'lastTriggeredDate', 'updatedAt']);
+        allow delete: if isValidId(alarmId) && isOwner(userId) && existing().uid == request.auth.uid;
+      }
+    }
+  }
+}

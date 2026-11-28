@@ -1,0 +1,433 @@
+package com.aimemorypass.agent
+
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.app.role.RoleManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.speech.tts.TextToSpeech
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.lang.ref.WeakReference
+import java.util.Calendar
+import java.util.Locale
+
+class AndroidOSBridge(private val context: Context) {
+
+    @Volatile
+    private var bridgeTts: TextToSpeech? = null
+    @Volatile
+    private var bridgeTtsReady = false
+
+    companion object {
+        @Volatile
+        private var webViewRef: WeakReference<WebView>? = null
+
+        fun attachWebView(webView: WebView) {
+            webViewRef = WeakReference(webView)
+        }
+
+        fun emitEventToWeb(actionId: String, stage: String, message: String, output: String?) {
+            val wv = webViewRef?.get() ?: return
+            val eventJson = JSONObject().apply {
+                put("actionId", actionId)
+                put("stage", stage)
+                put("message", message)
+                if (output != null) put("output", output)
+            }.toString()
+            val escaped = JSONObject.quote(eventJson)
+            wv.post {
+                wv.evaluateJavascript(
+                    "window.__onMemoryPassAgentEvent && window.__onMemoryPassAgentEvent(JSON.parse($escaped));",
+                    null
+                )
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun isNativeBridgeAvailable(): Boolean = true
+
+    @JavascriptInterface
+    fun isAccessibilityEnabled(): Boolean {
+        return MemoryPassAccessibilityService.instance != null
+    }
+
+    @JavascriptInterface
+    fun speakNarration(text: String, lang: String, flush: Boolean) {
+        val service = MemoryPassAccessibilityService.instance
+        if (service != null) {
+            service.speakNative(text, lang, flush)
+            return
+        }
+        try {
+            if (bridgeTts == null) {
+                bridgeTts = TextToSpeech(context.applicationContext) { status ->
+                    if (status == TextToSpeech.SUCCESS) {
+                        bridgeTtsReady = true
+                        val targetLocale = if (lang.lowercase().startsWith("en")) {
+                            Locale("en", "IN")
+                        } else {
+                            Locale("hi", "IN")
+                        }
+                        bridgeTts?.language = targetLocale
+                        bridgeTts?.speak(
+                            text.take(500),
+                            if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD,
+                            null,
+                            "bridge_${System.currentTimeMillis()}"
+                        )
+                    }
+                }
+                return
+            }
+            if (bridgeTtsReady) {
+                val targetLocale = if (lang.lowercase().startsWith("en")) {
+                    Locale("en", "IN")
+                } else {
+                    Locale("hi", "IN")
+                }
+                bridgeTts?.language = targetLocale
+                bridgeTts?.speak(
+                    text.take(500),
+                    if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD,
+                    null,
+                    "bridge_${System.currentTimeMillis()}"
+                )
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    @JavascriptInterface
+    fun stopNarration() {
+        MemoryPassAccessibilityService.instance?.stopNativeSpeech()
+        try {
+            bridgeTts?.stop()
+        } catch (_: Exception) {
+        }
+    }
+
+    @JavascriptInterface
+    fun showFloatingHud(statusText: String) {
+        MemoryPassAccessibilityService.instance?.showFloatingHud(
+            statusText.ifBlank { "AI Memory Pass Active" }
+        )
+    }
+
+    @JavascriptInterface
+    fun syncAgentSession(backendBaseUrl: String, authToken: String, voiceLanguage: String) {
+        MemoryPassAccessibilityService.updateSessionConfig(
+            backendUrl = backendBaseUrl,
+            token = authToken,
+            voiceLang = voiceLanguage
+        )
+    }
+
+    @JavascriptInterface
+    fun requestAudioPermission() {
+        (context as? MainActivity)?.runOnUiThread {
+            context.ensureAudioPermission()
+        }
+    }
+
+    @JavascriptInterface
+    fun hideFloatingHud() {
+        MemoryPassAccessibilityService.instance?.hideFloatingHud()
+    }
+
+    @JavascriptInterface
+    fun executeInteractiveStep(payloadJson: String): String {
+        return try {
+            val data = JSONObject(payloadJson)
+            val stepType = data.optString("stepType", "")
+            val appName = data.optString("appName", "")
+            val packageName = data.optString("packageName", "")
+            val targetLabel = data.optString("targetLabel", "")
+            val voiceLanguage = data.optString("voiceLanguage", "hinglish")
+
+            val service = MemoryPassAccessibilityService.instance
+            if (service == null) {
+                val fallbackMsg = "Accessibility Service abhi OFF hai. Kripya Settings se AI Memory Pass Accessibility ON karein."
+                speakNarration(fallbackMsg, voiceLanguage, true)
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("accessibilityActive", false)
+                    put("message", fallbackMsg)
+                }.toString()
+            }
+
+            val (ok, message) = service.executeInteractiveStep(
+                stepType = stepType,
+                appName = appName,
+                targetPackage = packageName,
+                targetLabel = targetLabel,
+                lang = voiceLanguage
+            )
+            JSONObject().apply {
+                put("ok", ok)
+                put("accessibilityActive", true)
+                put("message", message)
+            }.toString()
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("ok", false)
+                put("message", e.message ?: "Interactive step failed.")
+            }.toString()
+        }
+    }
+
+    @JavascriptInterface
+    fun openAccessibilitySettings() {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    @JavascriptInterface
+    fun openCallScreeningSettings() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val roleManager = context.getSystemService(RoleManager::class.java)
+                if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING)) {
+                    val roleIntent = roleManager.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(roleIntent)
+                    return
+                }
+            }
+            val fallback = Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(fallback)
+        } catch (_: Exception) {
+            openAppDetailsSettings()
+        }
+    }
+
+    @JavascriptInterface
+    fun openBatteryOptimizationSettings() {
+        try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            openAppDetailsSettings()
+        }
+    }
+
+    @JavascriptInterface
+    fun openAppDetailsSettings() {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${context.packageName}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    @JavascriptInterface
+    fun openPlayStoreUpdate(packageName: String) {
+        val uri = if (packageName.isNotBlank()) {
+            Uri.parse("https://play.google.com/store/apps/details?id=$packageName")
+        } else {
+            Uri.parse("https://play.google.com/store")
+        }
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    @JavascriptInterface
+    fun copyToClipboard(text: String) {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipboard?.setPrimaryClip(ClipData.newPlainText("AIMemoryPass", text))
+    }
+
+    @JavascriptInterface
+    fun scheduleVoiceAlarm(payloadJson: String) {
+        try {
+            val data = JSONObject(payloadJson)
+            val id = data.optString("id", "alarm")
+            val title = data.optString("title", "AI Memory Pass")
+            val spokenMessage = data.optString("spokenMessage", title)
+            val timeHHMM = data.optString("timeHHMM", "12:00")
+            val enabled = data.optBoolean("enabled", true)
+
+            val parts = timeHHMM.split(":")
+            val hour = parts.getOrNull(0)?.toIntOrNull() ?: 12
+            val minute = parts.getOrNull(1)?.toIntOrNull() ?: 0
+
+            val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val intent = Intent(context, MemoryPassAlarmReceiver::class.java).apply {
+                putExtra("title", title)
+                putExtra("spokenMessage", spokenMessage)
+            }
+            val pi = PendingIntent.getBroadcast(
+                context,
+                id.hashCode(),
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            if (!enabled) {
+                alarmManager.cancel(pi)
+                return
+            }
+
+            val cal = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, hour)
+                set(Calendar.MINUTE, minute)
+                set(Calendar.SECOND, 0)
+                if (timeInMillis <= System.currentTimeMillis()) {
+                    add(Calendar.DAY_OF_YEAR, 1)
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    cal.timeInMillis,
+                    pi
+                )
+            } else {
+                alarmManager.setExact(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    @JavascriptInterface
+    fun executeAction(payloadJson: String): String {
+        return try {
+            val data = JSONObject(payloadJson)
+            val actionId = data.optString("actionId", "act_${System.currentTimeMillis()}")
+            val appName = data.optString("app", "")
+            val packageName = data.optString("packageName", "")
+            val nativeUriScheme = data.optString("nativeUriScheme", "")
+            val uriScheme = data.optString("uriScheme", "")
+            val webFallbackUrl = data.optString("webFallbackUrl", "")
+            val payload = data.optString("payload", "")
+            val autoSubmit = data.optBoolean("autoSubmit", true)
+            val stopBeforePayment = data.optBoolean("stopBeforePayment", false)
+            val shouldScrollFirst = data.optBoolean("shouldScrollFirst", false)
+            val returnResult = data.optBoolean("returnResultToApp", false)
+            val actionType = data.optString("actionType", "")
+            val voiceLanguage = data.optString("voiceLanguage", "hinglish").ifBlank { "hinglish" }
+            MemoryPassAccessibilityService.preferredVoiceLang = voiceLanguage
+
+            val buttonCandidates = mutableListOf<String>()
+            val btnArray = data.optJSONArray("buttonCandidates") ?: JSONArray()
+            for (i in 0 until btnArray.length()) {
+                val label = btnArray.optString(i).trim()
+                if (label.isNotBlank()) buttonCandidates.add(label)
+            }
+            if (buttonCandidates.isEmpty()) {
+                buttonCandidates.addAll(listOf("Send", "Build", "Generate", "Submit", "Post", "Create", "Ask"))
+            }
+
+            if (payload.isNotBlank()) {
+                copyToClipboard(payload)
+            }
+
+            // 3-Layer API-Free Dispatch Cascade:
+            // 1) Native App URI Scheme (zomato://, olacabs://, whatsapp://send, upi://pay) scoped to package
+            // 2) Universal HTTPS Link scoped to target package if installed
+            // 3) Direct Package Launch Intent (so Accessibility Service navigates from home screen)
+            // 4) Browser Web Fallback URL (if target app is not installed)
+            var launched = false
+            val candidateUris = listOf(nativeUriScheme, uriScheme)
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+
+            for (candidate in candidateUris) {
+                val isWebUrl = candidate.startsWith("http://") || candidate.startsWith("https://")
+                val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(candidate)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (packageName.isNotBlank() && (!isWebUrl || packageName != "com.android.chrome")) {
+                        setPackage(packageName)
+                    }
+                }
+                if (viewIntent.resolveActivity(context.packageManager) != null) {
+                    context.startActivity(viewIntent)
+                    launched = true
+                    break
+                }
+            }
+
+            if (!launched && packageName.isNotBlank()) {
+                val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (launchIntent != null) {
+                    context.startActivity(launchIntent)
+                    launched = true
+                }
+            }
+
+            if (!launched && webFallbackUrl.isNotBlank()) {
+                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(webFallbackUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (browserIntent.resolveActivity(context.packageManager) != null) {
+                    context.startActivity(browserIntent)
+                    launched = true
+                }
+            }
+
+            if (!launched) {
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("error", "$appName ($packageName) is not installed and no web fallback URL is available.")
+                }.toString()
+            }
+
+            val service = MemoryPassAccessibilityService.instance
+            if (service != null) {
+                service.startWorkflow(
+                    AutonomousWorkflow(
+                        actionId = actionId,
+                        appName = appName.ifBlank { packageName },
+                        targetPackage = packageName,
+                        payloadText = payload,
+                        autoSubmit = autoSubmit,
+                        stopBeforePayment = stopBeforePayment,
+                        shouldScrollFirst = shouldScrollFirst,
+                        buttonCandidates = buttonCandidates,
+                        returnResultToApp = returnResult,
+                        hostPackage = context.packageName,
+                        voiceLanguage = voiceLanguage,
+                        actionType = actionType
+                    )
+                )
+            }
+
+            JSONObject().apply {
+                put("ok", true)
+                put("packageName", packageName)
+                put("accessibilityActive", service != null)
+            }.toString()
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("ok", false)
+                put("error", e.message ?: "Native bridge execution failed")
+            }.toString()
+        }
+    }
+}

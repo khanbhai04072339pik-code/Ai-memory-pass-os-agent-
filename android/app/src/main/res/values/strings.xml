@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">AI Memory Pass</string>
+    <string name="title_activity_main">AI Memory Pass</string>
+    <string name="package_name">com.aimemorypass.agent</string>
+    <string name="custom_url_scheme">com.aimemorypass.agent</string>
+    <string name="accessibility_service_description">Allows AI Memory Pass to read screen nodes, type searches, and tap buttons inside user-approved apps while stopping strictly before payment.</string>
+</resources>

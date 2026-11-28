@@ -1,0 +1,58 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: 'Live Backend HTTPS URL for the Android APK'
+        required: true
+        default: 'https://ais-pre-hzejlesa4udnonx7uki6a3-218813942852.asia-east1.run.app'
+  push:
+    branches:
+      - main
+      - master
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java 21 (required by Capacitor Android)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build Web Bundle & Sync Capacitor Android
+        env:
+          VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || 'https://ais-pre-hzejlesa4udnonx7uki6a3-218813942852.asia-east1.run.app' }}
+        run: |
+          npm run build
+          npx cap sync android
+
+      - name: Build Debug APK with Gradle
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload AI Memory Pass APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AI-Memory-Pass-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30

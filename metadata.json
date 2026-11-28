@@ -1,0 +1,6 @@
+{
+  "name": "AI Memory Pass",
+  "description": "Minimalist chat-first AI Memory Pass & Autonomous OS Agent with multi-lingual command execution, personal vaults, Auto-Hisab, and human-in-the-loop security.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
