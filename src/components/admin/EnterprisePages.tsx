@@ -1,13 +1,16 @@
 import React from 'react';
 import {
   Activity,
+  AlertTriangle,
   Bot,
   Coins,
+  Cpu,
   Download,
   Loader2,
   Lock,
   MonitorSmartphone,
   Power,
+  Radio,
   Save,
   Search,
   ShieldAlert,
@@ -16,7 +19,9 @@ import {
   Trash2,
   UserCheck,
   UserCog,
+  UserX,
   Wallet,
+  X,
 } from 'lucide-react';
 import { getTodayIstDateKey } from '../../lib/firestoreService';
 import type {
@@ -26,7 +31,9 @@ import type {
   AiTonePreset,
   FeatureKillSwitchConfig,
   GlobalKillSwitchConfig,
+  PaymentVerificationRequest,
   ScamReportEntry,
+  SystemHealthReport,
   UserProfile,
   UserSessionEntry,
   WalletTransactionEntry,
@@ -44,29 +51,32 @@ function formatDateTime(ms: number): string {
 }
 
 /* ============================================================================
- * 1. TOKEN LEADERBOARD PAGE
+ * 1. AI USAGE & COST ANALYTICS (TOKEN LEADERBOARD) PAGE
  * ========================================================================== */
 interface TokenLeaderboardPageProps {
   users: UserProfile[];
   totalTokens: number;
   totalCostInr: number;
+  healthReport?: SystemHealthReport | null;
   onExportCsv: () => void;
   onSelectForWallet: (uid: string) => void;
 }
 
 export const TokenLeaderboardPage: React.FC<TokenLeaderboardPageProps> = ({
-  users,
-  totalTokens,
-  totalCostInr,
+  users = [],
+  totalTokens = 0,
+  totalCostInr = 0,
+  healthReport,
   onExportCsv,
   onSelectForWallet,
 }) => {
+  const safeUsers = Array.isArray(users) ? users : [];
   const todayIst = getTodayIstDateKey();
   const getUserTodayTokens = (u: UserProfile) =>
-    u.dailyTokenDate === todayIst ? Number(u.dailyTokensUsed ?? 0) : 0;
+    u?.dailyTokenDate === todayIst ? Number(u.dailyTokensUsed ?? 0) : 0;
 
-  const totalTodayTokens = users.reduce((s, u) => s + getUserTodayTokens(u), 0);
-  const activeTodaySorted = [...users]
+  const totalTodayTokens = safeUsers.reduce((s, u) => s + getUserTodayTokens(u), 0);
+  const activeTodaySorted = [...safeUsers]
     .filter((u) => getUserTodayTokens(u) > 0)
     .sort((a, b) => getUserTodayTokens(b) - getUserTodayTokens(a));
   const todayTop = activeTodaySorted[0] || null;
@@ -74,6 +84,9 @@ export const TokenLeaderboardPage: React.FC<TokenLeaderboardPageProps> = ({
     activeTodaySorted.length > 0
       ? activeTodaySorted[activeTodaySorted.length - 1]
       : null;
+
+  const kv = healthReport?.keyVaultSummary;
+  const kvSlots = Array.isArray(kv?.slots) ? kv.slots : [];
 
   return (
     <div className="space-y-6">
@@ -131,7 +144,7 @@ export const TokenLeaderboardPage: React.FC<TokenLeaderboardPageProps> = ({
               All-Time Top Consumer
             </p>
             <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white truncate">
-              {users[0] ? users[0].email || users[0].phone || users[0].name : 'No usage yet'}
+              {safeUsers[0] ? safeUsers[0].email || safeUsers[0].phone || safeUsers[0].name : 'No usage yet'}
             </p>
           </div>
           <button
@@ -140,22 +153,86 @@ export const TokenLeaderboardPage: React.FC<TokenLeaderboardPageProps> = ({
             className="min-h-[38px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-900 dark:text-white flex items-center justify-center gap-2 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-            <span>Download Leaderboard CSV</span>
+            <span>Download Usage CSV</span>
           </button>
+        </div>
+      </div>
+
+      {/* Real Backend API Requests & Error Summary + Model Routing */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none space-y-2">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+              <Cpu className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+              <span>Gemini Key Runtime Counters</span>
+            </h3>
+            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+              {kv ? `${kv.healthy ?? 0}/${kv.totalSlots ?? 0} Healthy Slots` : 'Syncing server metrics…'}
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-3 pt-1">
+            <div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">API Requests</p>
+              <p className="font-mono tabular-nums text-lg font-bold text-slate-900 dark:text-white">
+                {kv ? Number(kv.totalRequests ?? 0).toLocaleString('en-IN') : '—'}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">API Errors</p>
+              <p className="font-mono tabular-nums text-lg font-bold text-rose-700 dark:text-rose-400">
+                {kv ? Number(kv.totalErrors ?? 0).toLocaleString('en-IN') : '—'}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">Active Key</p>
+              <p className="font-mono text-xs font-semibold text-emerald-700 dark:text-emerald-400 truncate mt-1">
+                {kvSlots.find((s) => s?.isActive)?.label || 'Env / Unset'}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none space-y-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+            Plan-Based Model Routing Distribution
+          </h3>
+          <div className="grid grid-cols-3 gap-3 pt-1 text-xs">
+            <div className="rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-200 dark:border-slate-700 p-2.5">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">Free Tier</p>
+              <p className="font-mono font-semibold text-slate-900 dark:text-white">
+                {safeUsers.filter((u) => u?.activePlan === 'free').length} users
+              </p>
+              <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">Flash Lite</p>
+            </div>
+            <div className="rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-200 dark:border-slate-700 p-2.5">
+              <p className="text-[11px] text-amber-700 dark:text-amber-300">Pro Tier</p>
+              <p className="font-mono font-semibold text-slate-900 dark:text-white">
+                {safeUsers.filter((u) => u?.activePlan === 'pro').length} users
+              </p>
+              <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">Gemini Flash</p>
+            </div>
+            <div className="rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-200 dark:border-slate-700 p-2.5">
+              <p className="text-[11px] text-amber-600 dark:text-amber-400">Ultra Pro</p>
+              <p className="font-mono font-semibold text-slate-900 dark:text-white">
+                {safeUsers.filter((u) => u?.activePlan === 'ultra').length} users
+              </p>
+              <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">XHigh / Pro</p>
+            </div>
+          </div>
         </div>
       </div>
 
       <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 overflow-hidden shadow-xs dark:shadow-none">
         <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-700/80">
           <h2 className="font-display text-base sm:text-lg font-semibold text-slate-900 dark:text-white">
-            AI Token Usage Leaderboard (Highest to Lowest)
+            AI Usage &amp; Cost Leaderboard (Highest to Lowest)
           </h2>
           <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
             Ranked descending by total Gemini API tokens consumed per user account, with Today (IST) breakdown.
           </p>
         </div>
 
-        {users.length === 0 ? (
+        {safeUsers.length === 0 ? (
           <div className="p-10 text-center text-sm text-slate-600 dark:text-slate-300">
             No registered users yet.
           </div>
@@ -175,7 +252,7 @@ export const TokenLeaderboardPage: React.FC<TokenLeaderboardPageProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-700/80 text-xs">
-                {users.map((u, idx) => (
+                {safeUsers.map((u, idx) => (
                   <tr
                     key={u.uid}
                     className="hover:bg-slate-50 dark:hover:bg-slate-800/40 align-middle"
@@ -228,7 +305,7 @@ export const TokenLeaderboardPage: React.FC<TokenLeaderboardPageProps> = ({
 };
 
 /* ============================================================================
- * 2. DIRECT USER WALLET CREDIT / DEBIT PAGE
+ * 2. QUOTA & CREDITS MANAGEMENT (WALLET) PAGE
  * ========================================================================== */
 interface WalletCreditsPageProps {
   users: UserProfile[];
@@ -244,12 +321,13 @@ interface WalletCreditsPageProps {
   reason: string;
   setReason: (v: string) => void;
   isSaving: boolean;
+  isReadOnly?: boolean;
   onSubmit: (e: React.FormEvent) => void;
 }
 
 export const WalletCreditsPage: React.FC<WalletCreditsPageProps> = ({
-  users,
-  walletTxs,
+  users = [],
+  walletTxs = [],
   targetUid,
   setTargetUid,
   txType,
@@ -261,9 +339,12 @@ export const WalletCreditsPage: React.FC<WalletCreditsPageProps> = ({
   reason,
   setReason,
   isSaving,
+  isReadOnly = false,
   onSubmit,
 }) => {
-  const selectedUser = users.find((u) => u.uid === targetUid);
+  const safeUsers = Array.isArray(users) ? users : [];
+  const safeWalletTxs = Array.isArray(walletTxs) ? walletTxs : [];
+  const selectedUser = safeUsers.find((u) => u.uid === targetUid);
   const remainingBonus = selectedUser
     ? Math.max(
         0,
@@ -293,10 +374,10 @@ export const WalletCreditsPage: React.FC<WalletCreditsPageProps> = ({
               className="mt-1.5 w-full min-h-[42px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
             >
               <option value="">-- Choose a user --</option>
-              {users.map((u) => (
+              {safeUsers.map((u) => (
                 <option key={u.uid} value={u.uid}>
-                  {(u.email || u.phone || u.name) +
-                    ` (${u.activePlan.toUpperCase()} · +${Math.max(
+                  {(u.email || u.phone || u.name || u.uid) +
+                    ` (${(u.activePlan || 'free').toUpperCase()} · +${Math.max(
                       0,
                       (u.walletMessageCredits ?? 0) - (u.walletMessagesConsumed ?? 0)
                     )} msgs)`}
@@ -387,11 +468,17 @@ export const WalletCreditsPage: React.FC<WalletCreditsPageProps> = ({
 
           <button
             type="submit"
-            disabled={isSaving || !targetUid}
+            disabled={isSaving || !targetUid || isReadOnly}
             className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
           >
             {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wallet className="w-4 h-4" />}
-            <span>{txType === 'credit' ? 'Apply Wallet Credit' : 'Apply Wallet Debit'}</span>
+            <span>
+              {isReadOnly
+                ? 'Read-Only Mode (Disabled)'
+                : txType === 'credit'
+                  ? 'Apply Wallet Credit'
+                  : 'Apply Wallet Debit'}
+            </span>
           </button>
         </form>
       </div>
@@ -399,14 +486,14 @@ export const WalletCreditsPage: React.FC<WalletCreditsPageProps> = ({
       <div className="lg:col-span-7 rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 overflow-hidden shadow-xs dark:shadow-none">
         <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-700/80">
           <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-            Wallet Transaction Ledger ({walletTxs.length})
+            Wallet Transaction Ledger ({safeWalletTxs.length})
           </h3>
           <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
             Immutable credit &amp; debit history recorded by admins.
           </p>
         </div>
 
-        {walletTxs.length === 0 ? (
+        {safeWalletTxs.length === 0 ? (
           <div className="p-10 text-center text-sm text-slate-600 dark:text-slate-300">
             No wallet adjustments recorded yet.
           </div>
@@ -423,7 +510,7 @@ export const WalletCreditsPage: React.FC<WalletCreditsPageProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-700/80 text-xs">
-                {walletTxs.map((tx) => (
+                {safeWalletTxs.map((tx) => (
                   <tr key={tx.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                     <td className="py-3 px-4 font-medium text-slate-900 dark:text-white max-w-[180px] truncate">
                       {tx.targetEmail}
@@ -462,11 +549,21 @@ export const WalletCreditsPage: React.FC<WalletCreditsPageProps> = ({
 /* ============================================================================
  * 3. FEATURE KILL-SWITCH PAGE
  * ========================================================================== */
+export type FeatureKillSwitchBooleanKey =
+  | 'liveVoiceMode'
+  | 'appAutomation58'
+  | 'callSecretary'
+  | 'voiceAlarms'
+  | 'codeVault'
+  | 'mediaVault'
+  | 'autoHisab';
+
 interface KillSwitchPageProps {
   killSwitch: FeatureKillSwitchConfig;
-  onToggle: (key: keyof Omit<FeatureKillSwitchConfig, 'updatedBy' | 'updatedAt'>) => void;
+  onToggle: (key: FeatureKillSwitchBooleanKey, reason?: string) => void | Promise<void>;
   globalKillSwitch?: GlobalKillSwitchConfig;
   isPrimarySuperAdmin?: boolean;
+  isReadOnly?: boolean;
   isSavingGlobalKillSwitch?: boolean;
   onSaveGlobalKillSwitch?: (next: {
     appShutdown: boolean;
@@ -475,20 +572,29 @@ interface KillSwitchPageProps {
   }) => Promise<void>;
 }
 
+const CRITICAL_KILL_SWITCH_KEYS = new Set<FeatureKillSwitchBooleanKey>([
+  'liveVoiceMode',
+  'appAutomation58',
+  'autoHisab',
+]);
+
 const KILL_SWITCH_ITEMS: Array<{
-  key: keyof Omit<FeatureKillSwitchConfig, 'updatedBy' | 'updatedAt'>;
+  key: FeatureKillSwitchBooleanKey;
   title: string;
   desc: string;
+  critical?: boolean;
 }> = [
   {
     key: 'liveVoiceMode',
     title: 'Live Voice Orb Assistant',
     desc: 'Controls the full-screen real-time voice visualizer & speech loop in Chat.',
+    critical: true,
   },
   {
     key: 'appAutomation58',
     title: '58-App Autonomous OS Bridge',
     desc: 'Master toggle for Android Accessibility & deep-link multi-app task execution.',
+    critical: true,
   },
   {
     key: 'callSecretary',
@@ -514,6 +620,7 @@ const KILL_SWITCH_ITEMS: Array<{
     key: 'autoHisab',
     title: 'Auto Hisab & Notes Memory',
     desc: 'Controls automatic expense/income bookkeeping & smart notes capture.',
+    critical: true,
   },
 ];
 
@@ -522,6 +629,7 @@ export const FeatureKillSwitchPage: React.FC<KillSwitchPageProps> = ({
   onToggle,
   globalKillSwitch,
   isPrimarySuperAdmin = false,
+  isReadOnly = false,
   isSavingGlobalKillSwitch = false,
   onSaveGlobalKillSwitch,
 }) => {
@@ -534,6 +642,12 @@ export const FeatureKillSwitchPage: React.FC<KillSwitchPageProps> = ({
       'AI Memory Pass is temporarily paused for maintenance by the Founder. Access will resume shortly.'
   );
   const [confirmShutdownOpen, setConfirmShutdownOpen] = React.useState(false);
+  const [reasonInput, setReasonInput] = React.useState('');
+  const [confirmDisableTarget, setConfirmDisableTarget] = React.useState<{
+    key: FeatureKillSwitchBooleanKey;
+    title: string;
+  } | null>(null);
+  const [confirmReasonInput, setConfirmReasonInput] = React.useState('');
 
   React.useEffect(() => {
     if (globalKillSwitch) {
@@ -562,6 +676,16 @@ export const FeatureKillSwitchPage: React.FC<KillSwitchPageProps> = ({
         'AI Memory Pass is temporarily paused for maintenance by the Founder. Access will resume shortly.',
     });
     setConfirmShutdownOpen(false);
+  };
+
+  const handleFeatureClick = (item: (typeof KILL_SWITCH_ITEMS)[number], currentlyEnabled: boolean) => {
+    if (isReadOnly) return;
+    if (currentlyEnabled && CRITICAL_KILL_SWITCH_KEYS.has(item.key)) {
+      setConfirmReasonInput(reasonInput.trim() || `Maintenance pause on ${item.title}`);
+      setConfirmDisableTarget({ key: item.key, title: item.title });
+      return;
+    }
+    void onToggle(item.key, reasonInput.trim() || undefined);
   };
 
   return (
@@ -661,7 +785,7 @@ export const FeatureKillSwitchPage: React.FC<KillSwitchPageProps> = ({
           <div className="mt-4 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-200 dark:border-slate-700/80 p-3.5 flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-300">
             <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
             <span>
-              Founder-Only Control: Delegated sub-admins can view status, while only the Primary Founder Super Admin can trigger or lift a full-app emergency shutdown.
+              Founder-Only Control: Delegated admins can view status, while only the Primary Founder Super Admin can trigger or lift a full-app emergency shutdown.
             </span>
           </div>
         ) : (
@@ -703,13 +827,45 @@ export const FeatureKillSwitchPage: React.FC<KillSwitchPageProps> = ({
         )}
       </div>
 
-      <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 sm:p-6 shadow-xs dark:shadow-none">
-        <h2 className="font-display text-base sm:text-lg font-semibold text-slate-900 dark:text-white">
-          Remote App Feature Kill-Switch
-        </h2>
-        <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-          Instantly pause or enable any core platform capability globally for all regular users in real time—without publishing an app update.
-        </p>
+      {/* Feature Kill-Switch Audit Context & Reason Note */}
+      <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 sm:p-6 shadow-xs dark:shadow-none space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-base sm:text-lg font-semibold text-slate-900 dark:text-white">
+              Remote App Feature Kill-Switch
+            </h2>
+            <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+              Instantly pause or enable any core platform capability globally for all regular users in real time. Critical capabilities require confirmation before pausing.
+            </p>
+          </div>
+          <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+            Last changed: {formatDateTime(killSwitch.updatedAt)}
+            {killSwitch.updatedBy ? ` · ${killSwitch.updatedBy}` : ''}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+          <label className="md:col-span-7 block text-xs font-medium text-slate-700 dark:text-slate-200">
+            Change Reason Note (Saved to Audit Log)
+            <input
+              type="text"
+              disabled={isReadOnly}
+              maxLength={240}
+              value={reasonInput}
+              onChange={(e) => setReasonInput(e.target.value)}
+              placeholder="e.g., Temporary voice loop maintenance or safety audit"
+              className="mt-1.5 w-full min-h-[40px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 disabled:opacity-60"
+            />
+          </label>
+          <div className="md:col-span-5 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs">
+            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
+              Last Logged Reason
+            </span>
+            <span className="text-slate-800 dark:text-slate-200 break-words">
+              {killSwitch.lastActionReason || 'No change reason recorded yet'}
+            </span>
+          </div>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -721,9 +877,16 @@ export const FeatureKillSwitchPage: React.FC<KillSwitchPageProps> = ({
               className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 flex items-center justify-between gap-4 shadow-xs dark:shadow-none"
             >
               <div className="min-w-0">
-                <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                  {item.title}
-                </p>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                    {item.title}
+                  </p>
+                  {item.critical && (
+                    <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-400/30">
+                      Critical
+                    </span>
+                  )}
+                </div>
                 <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                   {item.desc}
                 </p>
@@ -742,8 +905,9 @@ export const FeatureKillSwitchPage: React.FC<KillSwitchPageProps> = ({
                 type="button"
                 role="switch"
                 aria-checked={enabled}
-                onClick={() => onToggle(item.key)}
-                className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors ${
+                disabled={isReadOnly}
+                onClick={() => handleFeatureClick(item, enabled)}
+                className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
                   enabled
                     ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
                     : 'bg-rose-600 hover:bg-rose-700 text-white'
@@ -756,6 +920,77 @@ export const FeatureKillSwitchPage: React.FC<KillSwitchPageProps> = ({
           );
         })}
       </div>
+
+      {/* Confirmation Modal for Pausing Critical Feature Kill-Switches */}
+      {confirmDisableTarget && (
+        <div
+          onClick={() => setConfirmDisableTarget(null)}
+          className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700 p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
+                <div>
+                  <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                    Confirm Pausing Critical Feature
+                  </h3>
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                    Pausing <strong>{confirmDisableTarget.title}</strong> immediately disables this capability for all live users across web &amp; Android APK.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmDisableTarget(null)}
+                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+              Audit Reason
+              <input
+                type="text"
+                maxLength={240}
+                value={confirmReasonInput}
+                onChange={(e) => setConfirmReasonInput(e.target.value)}
+                placeholder="Reason for pausing this critical module"
+                className="mt-1.5 w-full min-h-[40px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmDisableTarget(null)}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = confirmDisableTarget;
+                  const r = confirmReasonInput.trim();
+                  setConfirmDisableTarget(null);
+                  setReasonInput(r);
+                  void onToggle(target.key, r || undefined);
+                }}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                Confirm Pause Globally
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -773,7 +1008,14 @@ interface AiBehaviorPageProps {
   setEnforceLanguage: (l: 'auto' | 'en-IN' | 'hi-IN' | 'hinglish') => void;
   systemPrompt: string;
   setSystemPrompt: (s: string) => void;
+  hindiVoiceEnabled: boolean;
+  setHindiVoiceEnabled: (v: boolean) => void;
+  statusAnnouncementsEnabled: boolean;
+  setStatusAnnouncementsEnabled: (v: boolean) => void;
+  customErrorMessage: string;
+  setCustomErrorMessage: (s: string) => void;
   isSaving: boolean;
+  isReadOnly?: boolean;
   onSubmit: (e: React.FormEvent) => void;
 }
 
@@ -787,7 +1029,14 @@ export const AiBehaviorPage: React.FC<AiBehaviorPageProps> = ({
   setEnforceLanguage,
   systemPrompt,
   setSystemPrompt,
+  hindiVoiceEnabled,
+  setHindiVoiceEnabled,
+  statusAnnouncementsEnabled,
+  setStatusAnnouncementsEnabled,
+  customErrorMessage,
+  setCustomErrorMessage,
   isSaving,
+  isReadOnly = false,
   onSubmit,
 }) => {
   return (
@@ -795,10 +1044,10 @@ export const AiBehaviorPage: React.FC<AiBehaviorPageProps> = ({
       <div className="border-b border-slate-200 dark:border-slate-700/80 pb-4">
         <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white flex items-center gap-2">
           <Bot className="w-5 h-5 text-amber-600 dark:text-amber-400" />
-          <span>AI Response Behavior &amp; Tone Override</span>
+          <span>AI Response Behavior, Voice Status &amp; Error Fallbacks</span>
         </h2>
         <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-          Inject global personality, language rules, and custom instructions directly into every Gemini agent prompt on the backend.
+          Inject global personality, language rules, Hindi voice feedback toggles, and fallback error messaging directly into the backend agent.
         </p>
       </div>
 
@@ -807,9 +1056,10 @@ export const AiBehaviorPage: React.FC<AiBehaviorPageProps> = ({
           <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
             Tone Preset
             <select
+              disabled={isReadOnly}
               value={tonePreset}
               onChange={(e) => setTonePreset(e.target.value as AiTonePreset)}
-              className="mt-1.5 w-full min-h-[42px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+              className="mt-1.5 w-full min-h-[42px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 disabled:opacity-60"
             >
               <option value="balanced">Balanced Assistant</option>
               <option value="hinglish_friendly">Friendly Hinglish</option>
@@ -822,11 +1072,12 @@ export const AiBehaviorPage: React.FC<AiBehaviorPageProps> = ({
           <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
             Response Length
             <select
+              disabled={isReadOnly}
               value={responseLength}
               onChange={(e) =>
                 setResponseLength(e.target.value as 'concise' | 'balanced' | 'detailed')
               }
-              className="mt-1.5 w-full min-h-[42px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+              className="mt-1.5 w-full min-h-[42px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 disabled:opacity-60"
             >
               <option value="concise">Short &amp; Crisp</option>
               <option value="balanced">Balanced</option>
@@ -837,13 +1088,14 @@ export const AiBehaviorPage: React.FC<AiBehaviorPageProps> = ({
           <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
             Language Override
             <select
+              disabled={isReadOnly}
               value={enforceLanguage}
               onChange={(e) =>
                 setEnforceLanguage(
                   e.target.value as 'auto' | 'en-IN' | 'hi-IN' | 'hinglish'
                 )
               }
-              className="mt-1.5 w-full min-h-[42px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+              className="mt-1.5 w-full min-h-[42px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 disabled:opacity-60"
             >
               <option value="auto">Auto (User Preference)</option>
               <option value="hinglish">Force Hinglish</option>
@@ -853,15 +1105,87 @@ export const AiBehaviorPage: React.FC<AiBehaviorPageProps> = ({
           </label>
         </div>
 
+        {/* Voice Feedback & Action Announcement Switches */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div className="rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-200 dark:border-slate-700 p-4 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <Radio className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                <span>Hindi Live Voice Status</span>
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                Allow spoken Hindi voice status updates during OS &amp; chat automation.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={hindiVoiceEnabled}
+              disabled={isReadOnly}
+              onClick={() => setHindiVoiceEnabled(!hindiVoiceEnabled)}
+              className={`w-11 h-6 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 disabled:opacity-50 ${
+                hindiVoiceEnabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+              }`}
+            >
+              <span
+                className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                  hindiVoiceEnabled ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-200 dark:border-slate-700 p-4 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                Agent Action Announcements
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                Require explicit step progress and honest failure reasons from agent.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={statusAnnouncementsEnabled}
+              disabled={isReadOnly}
+              onClick={() => setStatusAnnouncementsEnabled(!statusAnnouncementsEnabled)}
+              className={`w-11 h-6 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 disabled:opacity-50 ${
+                statusAnnouncementsEnabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+              }`}
+            >
+              <span
+                className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                  statusAnnouncementsEnabled ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+        </div>
+
         <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
           Global System Prompt Override (Max 2,000 chars)
           <textarea
             rows={5}
+            disabled={isReadOnly}
             maxLength={2000}
             value={systemPrompt}
             onChange={(e) => setSystemPrompt(e.target.value)}
             placeholder="Example: Always greet users respectfully, prioritize Indian UPI/Zomato/Flipkart context, and keep mobile answers scannable."
-            className="mt-1.5 w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-amber-500"
+            className="mt-1.5 w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-amber-500 disabled:opacity-60"
+          />
+        </label>
+
+        <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+          Custom User-Facing Fallback Error Message (Max 300 chars)
+          <input
+            type="text"
+            disabled={isReadOnly}
+            maxLength={300}
+            value={customErrorMessage}
+            onChange={(e) => setCustomErrorMessage(e.target.value)}
+            placeholder="Optional custom apology message if upstream Gemini keys are temporarily rate-limited"
+            className="mt-1.5 w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-amber-500 disabled:opacity-60"
           />
         </label>
 
@@ -871,11 +1195,11 @@ export const AiBehaviorPage: React.FC<AiBehaviorPageProps> = ({
           </p>
           <button
             type="submit"
-            disabled={isSaving}
+            disabled={isSaving || isReadOnly}
             className="min-h-[44px] px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-sm font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-50"
           >
             {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-            <span>Publish AI Behavior</span>
+            <span>{isReadOnly ? 'Read-Only Mode' : 'Publish AI Behavior'}</span>
           </button>
         </div>
       </form>
@@ -904,7 +1228,7 @@ interface AdminRolesPageProps {
 export const AdminRolesPage: React.FC<AdminRolesPageProps> = ({
   isPrimarySuperAdmin,
   primaryEmail,
-  roles,
+  roles = [],
   emailInput,
   setEmailInput,
   roleInput,
@@ -915,6 +1239,7 @@ export const AdminRolesPage: React.FC<AdminRolesPageProps> = ({
   onSaveRole,
   onDeleteRole,
 }) => {
+  const safeRoles = Array.isArray(roles) ? roles : [];
   if (!isPrimarySuperAdmin) {
     return (
       <div className="max-w-xl rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-6 flex items-start gap-3">
@@ -940,7 +1265,7 @@ export const AdminRolesPage: React.FC<AdminRolesPageProps> = ({
             <span>Delegate Admin Role</span>
           </h2>
           <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-            Grant scoped access (`support_admin`, `finance_admin`, or `super_admin`) to trusted team Gmail accounts.
+            Grant scoped RBAC access (`super_admin`, `admin`, `support_admin`, `finance_admin`, or `readonly_admin`) to trusted team Gmail accounts.
           </p>
         </div>
 
@@ -964,9 +1289,11 @@ export const AdminRolesPage: React.FC<AdminRolesPageProps> = ({
               onChange={(e) => setRoleInput(e.target.value as AdminRoleType)}
               className="mt-1.5 w-full min-h-[42px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
             >
-              <option value="support_admin">Support Admin (Users, Quotas, Scams, Broadcasts)</option>
-              <option value="finance_admin">Finance Admin (UTR Verification, Pricing, Wallets)</option>
-              <option value="super_admin">Co-Super Admin (All Controls Except Founder Lock)</option>
+              <option value="admin">Admin (Operations, Users, Quotas, Switches, Broadcasts)</option>
+              <option value="support_admin">Support Admin (Users, Quotas, Sessions, Scams, Broadcasts)</option>
+              <option value="finance_admin">Finance Admin (UTR Queue, Pricing, Promos, Wallet Credits)</option>
+              <option value="readonly_admin">Read-Only Admin (View Analytics, Logs &amp; Health Only)</option>
+              <option value="super_admin">Super Admin (All Controls Except Founder Lock)</option>
             </select>
           </label>
 
@@ -991,12 +1318,21 @@ export const AdminRolesPage: React.FC<AdminRolesPageProps> = ({
             <span>Assign Admin Role</span>
           </button>
         </form>
+
+        <div className="pt-3 border-t border-slate-200 dark:border-slate-700/80 space-y-2 text-[11px] text-slate-600 dark:text-slate-300">
+          <p className="font-semibold text-slate-800 dark:text-slate-100">RBAC Enforcement Matrix</p>
+          <p><strong>Super Admin:</strong> Full controls + delegated permissions; Founder Lock stays irrevocable.</p>
+          <p><strong>Admin:</strong> Users, quotas, kill-switches, 58-app controls, sessions &amp; announcements.</p>
+          <p><strong>Support Admin:</strong> Users, quotas, sessions, fraud logs &amp; announcements.</p>
+          <p><strong>Finance Admin:</strong> UTR verification, pricing plans, promos &amp; user wallet credits.</p>
+          <p><strong>Read-Only Admin:</strong> View Overview, Reports, Audit Logs &amp; System Health; zero mutations allowed.</p>
+        </div>
       </div>
 
       <div className="lg:col-span-7 rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 overflow-hidden shadow-xs dark:shadow-none">
         <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-700/80">
           <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-            Delegated Admin Accounts ({roles.length + 1})
+            Delegated Admin Accounts ({safeRoles.length + 1})
           </h3>
           <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
             Primary Owner ({primaryEmail}) is permanently locked as Irrevocable Super Admin.
@@ -1016,12 +1352,12 @@ export const AdminRolesPage: React.FC<AdminRolesPageProps> = ({
             <ShieldCheck className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
           </div>
 
-          {roles.length === 0 ? (
+          {safeRoles.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-600 dark:text-slate-300">
               No delegated sub-admins added yet.
             </div>
           ) : (
-            roles.map((r) => (
+            safeRoles.map((r) => (
               <div key={r.id} className="px-5 py-4 flex items-center justify-between gap-4">
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
@@ -1029,7 +1365,7 @@ export const AdminRolesPage: React.FC<AdminRolesPageProps> = ({
                   </p>
                   <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
                     <span className="uppercase font-semibold text-amber-700 dark:text-amber-400">
-                      {r.role.replace('_', ' ')}
+                      {(r.role || 'support_admin').replace('_', ' ')}
                     </span>
                     {r.label ? ` · ${r.label}` : ''} · Added {formatDateTime(r.createdAt)}
                   </p>
@@ -1065,15 +1401,32 @@ interface LiveSessionsPageProps {
   };
   search: string;
   setSearch: (v: string) => void;
+  isReadOnly?: boolean;
+  canTerminate?: boolean;
+  terminatingUid?: string | null;
+  onTerminateSession?: (session: UserSessionEntry) => Promise<void>;
 }
 
 export const LiveSessionsPage: React.FC<LiveSessionsPageProps> = ({
-  sessions,
+  sessions = [],
   metrics,
   search,
   setSearch,
+  isReadOnly = false,
+  canTerminate = false,
+  terminatingUid = null,
+  onTerminateSession,
 }) => {
+  const safeSessions = Array.isArray(sessions) ? sessions : [];
+  const safeMetrics = {
+    onlineCount: metrics?.onlineCount ?? 0,
+    androidCount: metrics?.androidCount ?? 0,
+    mobileWebCount: metrics?.mobileWebCount ?? 0,
+    desktopCount: metrics?.desktopCount ?? 0,
+  };
   const now = Date.now();
+  const [confirmTarget, setConfirmTarget] = React.useState<UserSessionEntry | null>(null);
+
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1083,7 +1436,7 @@ export const LiveSessionsPage: React.FC<LiveSessionsPageProps> = ({
             <Activity className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
           <p className="mt-2.5 font-mono tabular-nums text-2xl font-semibold text-emerald-700 dark:text-emerald-400">
-            {metrics.onlineCount}
+            {safeMetrics.onlineCount}
           </p>
         </div>
 
@@ -1093,7 +1446,7 @@ export const LiveSessionsPage: React.FC<LiveSessionsPageProps> = ({
             <Smartphone className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
           <p className="mt-2.5 font-mono tabular-nums text-2xl font-semibold text-slate-900 dark:text-white">
-            {metrics.androidCount}
+            {safeMetrics.androidCount}
           </p>
         </div>
 
@@ -1103,7 +1456,7 @@ export const LiveSessionsPage: React.FC<LiveSessionsPageProps> = ({
             <MonitorSmartphone className="w-4 h-4 text-sky-600 dark:text-sky-400" />
           </div>
           <p className="mt-2.5 font-mono tabular-nums text-2xl font-semibold text-slate-900 dark:text-white">
-            {metrics.mobileWebCount}
+            {safeMetrics.mobileWebCount}
           </p>
         </div>
 
@@ -1113,7 +1466,7 @@ export const LiveSessionsPage: React.FC<LiveSessionsPageProps> = ({
             <MonitorSmartphone className="w-4 h-4 text-slate-500 dark:text-slate-400" />
           </div>
           <p className="mt-2.5 font-mono tabular-nums text-2xl font-semibold text-slate-900 dark:text-white">
-            {metrics.desktopCount}
+            {safeMetrics.desktopCount}
           </p>
         </div>
       </div>
@@ -1122,10 +1475,10 @@ export const LiveSessionsPage: React.FC<LiveSessionsPageProps> = ({
         <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="font-display text-base sm:text-lg font-semibold text-slate-900 dark:text-white">
-              Live User Sessions &amp; Device Inspector ({sessions.length})
+              Live User Sessions &amp; Device Inspector ({safeSessions.length})
             </h2>
             <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-              Real-time client heartbeats showing device type, OS platform, server-observed IP, and active screen.
+              Real-time client heartbeats showing device type, OS platform, server-observed IP, session start, and authorized termination control.
             </p>
           </div>
           <div className="relative w-full sm:w-64">
@@ -1140,7 +1493,7 @@ export const LiveSessionsPage: React.FC<LiveSessionsPageProps> = ({
           </div>
         </div>
 
-        {sessions.length === 0 ? (
+        {safeSessions.length === 0 ? (
           <div className="p-10 text-center text-sm text-slate-600 dark:text-slate-300">
             No active session heartbeats recorded yet.
           </div>
@@ -1152,21 +1505,24 @@ export const LiveSessionsPage: React.FC<LiveSessionsPageProps> = ({
                   <th className="py-3 px-4">User</th>
                   <th className="py-3 px-4">Device &amp; Platform</th>
                   <th className="py-3 px-4">IP Address</th>
-                  <th className="py-3 px-4">Current Action</th>
-                  <th className="py-3 px-4">Status / Seen</th>
+                  <th className="py-3 px-4">Started / Last Active</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4 text-right">Session Control</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-700/80 text-xs">
-                {sessions.map((s) => {
-                  const isOnline = now - s.lastActiveAt < 5 * 60 * 1000;
+                {safeSessions.map((s) => {
+                  const isTerminated = s.status === 'terminated';
+                  const isOnline = !isTerminated && now - s.lastActiveAt < 5 * 60 * 1000;
+                  const isBusy = terminatingUid === s.uid;
                   return (
-                    <tr key={s.uid} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <tr key={s.uid} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 align-middle">
                       <td className="py-3.5 px-4 min-w-[180px]">
                         <p className="font-semibold text-slate-900 dark:text-white truncate max-w-[220px]">
                           {s.email || s.userName}
                         </p>
                         <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300 uppercase">
-                          {s.activePlan}
+                          {s.activePlan} · {s.currentAction}
                         </p>
                       </td>
                       <td className="py-3.5 px-4">
@@ -1180,22 +1536,44 @@ export const LiveSessionsPage: React.FC<LiveSessionsPageProps> = ({
                       <td className="py-3.5 px-4 font-mono text-slate-800 dark:text-slate-200 whitespace-nowrap">
                         {s.ipAddress}
                       </td>
-                      <td className="py-3.5 px-4 text-slate-800 dark:text-slate-200">
-                        {s.currentAction}
+                      <td className="py-3.5 px-4 font-mono text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        <div>Start: {s.startedAt ? formatDateTime(s.startedAt) : '—'}</div>
+                        <div>Seen: {formatDateTime(s.lastActiveAt)}</div>
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <p
-                          className={`font-semibold ${
-                            isOnline
-                              ? 'text-emerald-700 dark:text-emerald-400'
-                              : 'text-slate-600 dark:text-slate-400'
+                        <span
+                          className={`inline-flex items-center px-2.5 py-0.5 rounded-lg border text-[11px] font-semibold ${
+                            isTerminated
+                              ? 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25'
+                              : isOnline
+                                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
+                                : 'bg-slate-500/12 text-slate-600 dark:text-slate-300 border-slate-500/25'
                           }`}
                         >
-                          {isOnline ? 'Online' : 'Idle'}
-                        </p>
-                        <p className="mt-0.5 font-mono text-[11px] text-slate-600 dark:text-slate-300">
-                          {formatDateTime(s.lastActiveAt)}
-                        </p>
+                          {isTerminated ? 'Terminated' : isOnline ? 'Active' : 'Idle'}
+                        </span>
+                        {isTerminated && s.terminatedBy && (
+                          <p className="mt-1 text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate max-w-[140px]">
+                            By {s.terminatedBy}
+                          </p>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                        {onTerminateSession && (
+                          <button
+                            type="button"
+                            disabled={isReadOnly || !canTerminate || isTerminated || isBusy}
+                            onClick={() => setConfirmTarget(s)}
+                            className="min-h-[34px] px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/60 border border-rose-300 dark:border-rose-700 text-xs font-semibold text-rose-700 dark:text-rose-300 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <UserX className="w-3.5 h-3.5" />
+                            )}
+                            <span>{isTerminated ? 'Terminated' : 'Terminate Session'}</span>
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );
@@ -1205,12 +1583,66 @@ export const LiveSessionsPage: React.FC<LiveSessionsPageProps> = ({
           </div>
         )}
       </div>
+
+      {/* Confirm Terminate Session Modal */}
+      {confirmTarget && onTerminateSession && (
+        <div
+          onClick={() => setConfirmTarget(null)}
+          className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700 p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                  Terminate User Session?
+                </h3>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Force sign-out and invalidate active tokens for{' '}
+                  <strong>{confirmTarget.email || confirmTarget.userName}</strong> ({confirmTarget.deviceType}, IP {confirmTarget.ipAddress}). They will be signed out on next check and must re-authenticate.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmTarget(null)}
+                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmTarget(null)}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = confirmTarget;
+                  setConfirmTarget(null);
+                  void onTerminateSession(target);
+                }}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                Confirm Terminate
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
 
 /* ============================================================================
- * 7. AUTOMATED FRAUD & SCAM SHIELD LOGS PAGE
+ * 7. SCAM & FRAUD SHIELD LOGS + REAL SECURITY TELEMETRY PAGE
  * ========================================================================== */
 interface ScamShieldPageProps {
   reports: ScamReportEntry[];
@@ -1219,58 +1651,193 @@ interface ScamShieldPageProps {
     highRiskCount: number;
     topPatterns: Array<[string, number]>;
   };
+  payments?: PaymentVerificationRequest[];
+  healthReport?: SystemHealthReport | null;
   filter: 'all' | 'scam' | 'suspicious';
   setFilter: (f: 'all' | 'scam' | 'suspicious') => void;
+  isReadOnly?: boolean;
   onDeleteReport: (id: string) => void;
 }
 
 export const ScamShieldAdminPage: React.FC<ScamShieldPageProps> = ({
-  reports,
+  reports = [],
   metrics,
+  payments = [],
+  healthReport,
   filter,
   setFilter,
+  isReadOnly = false,
   onDeleteReport,
 }) => {
+  const safeReports = Array.isArray(reports) ? reports : [];
+  const safePayments = Array.isArray(payments) ? payments : [];
+  const safeTopPatterns = Array.isArray(metrics?.topPatterns) ? metrics.topPatterns : [];
+  const safeCaught24h = metrics?.caught24h ?? 0;
+
+  const repeatedRejectedUsers = React.useMemo(() => {
+    const map = new Map<string, { email: string; count: number; latestUtr: string }>();
+    for (const p of safePayments) {
+      if (!p || p.status !== 'rejected') continue;
+      const existing = map.get(p.uid);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(p.uid, {
+          email: p.userEmail || p.userName || p.uid,
+          count: 1,
+          latestUtr: p.utrNumber || '—',
+        });
+      }
+    }
+    return [...map.entries()]
+      .filter(([, val]) => val.count >= 2)
+      .map(([uid, val]) => ({ uid, ...val }))
+      .sort((a, b) => b.count - a.count);
+  }, [safePayments]);
+
+  const telemetry = healthReport?.telemetry;
+  const safeRecentEvents = Array.isArray(telemetry?.recentEvents)
+    ? telemetry.recentEvents
+    : [];
+
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
           <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
-            <span>Flagged Last 24h</span>
+            <span>Call Fraud Flagged (24h)</span>
             <ShieldAlert className="w-4 h-4 text-rose-600 dark:text-rose-400" />
           </div>
           <p className="mt-2.5 font-mono tabular-nums text-2xl font-semibold text-rose-700 dark:text-rose-400">
-            {metrics.caught24h}
+            {safeCaught24h}
           </p>
         </div>
 
         <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
           <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
-            <span>Confirmed Scam Calls</span>
-            <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+            <span>Repeated Rejected UTRs</span>
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
           <p className="mt-2.5 font-mono tabular-nums text-2xl font-semibold text-slate-900 dark:text-white">
-            {metrics.highRiskCount}
+            {repeatedRejectedUsers.length}
+          </p>
+          <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+            Accounts with 2+ rejected UTR proofs
           </p>
         </div>
 
         <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
-          <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
-            Top Threat Patterns
+          <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
+            <span>Quota-Blocked Hits</span>
+            <ShieldAlert className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+          </div>
+          <p className="mt-2.5 font-mono tabular-nums text-2xl font-semibold text-slate-900 dark:text-white">
+            {telemetry?.quotaBlockedCount ?? 0}
           </p>
-          <p className="mt-2 text-xs font-medium text-slate-900 dark:text-white leading-relaxed">
-            {metrics.topPatterns.length === 0
-              ? 'No fraud keywords triggered yet'
-              : metrics.topPatterns.map(([kw, count]) => `${kw} (${count})`).join(' · ')}
+          <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+            Server-observed quota blocks
           </p>
         </div>
+
+        <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
+            <span>Failed Admin Auth</span>
+            <Lock className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+          </div>
+          <p className="mt-2.5 font-mono tabular-nums text-2xl font-semibold text-rose-700 dark:text-rose-400">
+            {telemetry?.failedAdminAuthCount ?? 0}
+          </p>
+          <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+            Rejected unauthorized admin API probes
+          </p>
+        </div>
+      </div>
+
+      {/* Informational Fraud & Security Risk Telemetry */}
+      <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 sm:p-6 shadow-xs dark:shadow-none space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-700/80 pb-3">
+          <div>
+            <h3 className="font-display text-sm sm:text-base font-semibold text-slate-900 dark:text-white">
+              Suspicious Payment &amp; Server Security Signals
+            </h3>
+            <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+              Informational risk telemetry from real UTR records and server endpoints. Accounts are never auto-banned without human review.
+            </p>
+          </div>
+          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+            Top Call Threat Patterns:{' '}
+            {safeTopPatterns.length === 0
+              ? 'None'
+              : safeTopPatterns.map(([kw, count]) => `${kw} (${count})`).join(', ')}
+          </span>
+        </div>
+
+        {repeatedRejectedUsers.length === 0 && safeRecentEvents.length === 0 ? (
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            No repeated UTR rejections or server security alerts observed in the current window.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {repeatedRejectedUsers.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">
+                  Accounts with Repeated Rejected UTRs
+                </p>
+                {repeatedRejectedUsers.map((entry) => (
+                  <div
+                    key={entry.uid}
+                    className="rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-200 dark:border-slate-700 p-3 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900 dark:text-white truncate">
+                        {entry.email}
+                      </p>
+                      <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                        Latest UTR: {entry.latestUtr}
+                      </p>
+                    </div>
+                    <span className="font-mono font-bold text-rose-700 dark:text-rose-400 shrink-0">
+                      {entry.count}x rejected
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {safeRecentEvents.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  Recent Server Security Telemetry Events
+                </p>
+                {safeRecentEvents.slice(0, 6).map((ev, idx) => (
+                  <div
+                    key={`${ev.timestamp}_${idx}`}
+                    className="rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-200 dark:border-slate-700 p-3 text-xs flex items-start justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-mono uppercase text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                        {(ev.kind || 'event').replace(/_/g, ' ')}
+                      </span>
+                      <p className="mt-0.5 text-slate-800 dark:text-slate-200 break-words">
+                        {ev.detail}
+                      </p>
+                    </div>
+                    <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 shrink-0">
+                      {formatDateTime(ev.timestamp)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 overflow-hidden shadow-xs dark:shadow-none">
         <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="font-display text-base sm:text-lg font-semibold text-slate-900 dark:text-white">
-              Automated Call Secretary Scam Logs ({reports.length})
+              Automated Call Secretary Scam Logs ({safeReports.length})
             </h2>
             <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
               Automatically logged whenever AI Call Secretary intercepts OTP, KYC, or fraud calls.
@@ -1294,13 +1861,15 @@ export const ScamShieldAdminPage: React.FC<ScamShieldPageProps> = ({
           </div>
         </div>
 
-        {reports.length === 0 ? (
+        {safeReports.length === 0 ? (
           <div className="p-10 text-center text-sm text-slate-600 dark:text-slate-300">
             No scam or suspicious incidents logged yet.
           </div>
         ) : (
           <div className="divide-y divide-slate-200 dark:divide-slate-700/80">
-            {reports.map((rep) => (
+            {safeReports.map((rep) => {
+              const indicators = Array.isArray(rep?.fraudIndicators) ? rep.fraudIndicators : [];
+              return (
               <div
                 key={rep.id}
                 className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
@@ -1330,24 +1899,26 @@ export const ScamShieldAdminPage: React.FC<ScamShieldPageProps> = ({
                     </span>
                   </div>
                   <p className="text-xs text-slate-800 dark:text-slate-200">{rep.summary}</p>
-                  {rep.fraudIndicators.length > 0 && (
+                  {indicators.length > 0 && (
                     <p className="text-[11px] font-mono text-rose-700 dark:text-rose-300">
-                      Triggers: {rep.fraudIndicators.join(' · ')}
+                      Triggers: {indicators.join(' · ')}
                     </p>
                   )}
                 </div>
 
                 <button
                   type="button"
+                  disabled={isReadOnly}
                   onClick={() => onDeleteReport(rep.id)}
                   aria-label="Delete scam report"
-                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/60 border border-rose-300 dark:border-rose-700 text-xs font-medium text-rose-700 dark:text-rose-300 flex items-center gap-1.5 cursor-pointer shrink-0 self-start sm:self-center"
+                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/60 border border-rose-300 dark:border-rose-700 text-xs font-medium text-rose-700 dark:text-rose-300 flex items-center gap-1.5 cursor-pointer shrink-0 self-start sm:self-center disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Delete</span>
                 </button>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

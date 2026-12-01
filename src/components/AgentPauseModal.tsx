@@ -34,7 +34,7 @@ export const AgentPauseModal: React.FC<AgentPauseModalProps> = ({
             exit={{ opacity: 0, y: 16, scale: 0.98 }}
             role="dialog"
             aria-modal="true"
-            className="relative z-10 w-full sm:max-w-md bg-white dark:bg-[#13161B] border border-amber-300 dark:border-amber-400/30 rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 shadow-2xl space-y-4"
+            className="relative z-10 w-full sm:max-w-md cosmic-card cosmic-gold-glow rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 shadow-2xl space-y-4"
           >
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-amber-100 dark:bg-amber-500/20 flex items-center justify-center shrink-0">
@@ -44,13 +44,13 @@ export const AgentPauseModal: React.FC<AgentPauseModalProps> = ({
                 <p className="text-xs font-medium text-amber-700 dark:text-amber-300">
                   Autonomous Controller Paused Safely
                 </p>
-                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-[#F4F5F7] mt-0.5">
+                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
                   {pausePrompt.app} Needs Your Attention
                 </h2>
               </div>
             </div>
 
-            <p className="text-sm text-slate-800 dark:text-[#E5E7EB] leading-relaxed bg-slate-50 dark:bg-[#0B0D10] border border-slate-200 dark:border-white/[0.08] rounded-xl p-3.5">
+            <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed bg-slate-50 dark:bg-[#070b18] border border-slate-200 dark:border-blue-400/15 rounded-xl p-3.5">
               &ldquo;{pausePrompt.spokenPrompt}&rdquo;
             </p>
 
@@ -66,7 +66,7 @@ export const AgentPauseModal: React.FC<AgentPauseModalProps> = ({
               <button
                 type="button"
                 onClick={onHandleMyself}
-                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-[#F4F5F7] text-white dark:text-[#0B0D10] text-sm font-medium flex items-center justify-center gap-2 cursor-pointer"
+                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 text-white text-sm font-medium flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Play className="w-4 h-4" />
                 <span>I&apos;ll Handle It &amp; Resume</span>
@@ -74,7 +74,7 @@ export const AgentPauseModal: React.FC<AgentPauseModalProps> = ({
               <button
                 type="button"
                 onClick={onCancel}
-                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-[#1A1E25] text-sm font-medium text-slate-700 dark:text-[#D1D5DB] flex items-center justify-center gap-2 cursor-pointer"
+                className="min-h-[44px] px-4 py-2.5 rounded-xl cosmic-card text-sm font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-2 cursor-pointer"
               >
                 <X className="w-4 h-4" />
                 <span>Cancel Workflow</span>

@@ -19,10 +19,17 @@ import { CheckoutStopModal } from './components/CheckoutStopModal';
 import { LiveVoiceOverlay } from './components/LiveVoiceOverlay';
 import { AdminCommandCenter } from './components/AdminCommandCenter';
 import { AnnouncementPopupModal } from './components/AnnouncementPopupModal';
+import { BroadcastAlertBanner } from './components/BroadcastAlertBanner';
 import { OfflineIndicator } from './components/PWAInstallButton';
+import { BottomNav, type BottomNavTab } from './components/BottomNav';
+import { SearchChatsView } from './components/SearchChatsView';
+import { ProfileView } from './components/ProfileView';
+import { MoreHubView } from './components/MoreHubView';
+import { RobotMascot } from './components/RobotMascot';
 import { UNIVERSAL_APP_REGISTRY } from './lib/appRegistry';
 import {
   DEFAULT_APP_MASTER_SWITCHES,
+  DEFAULT_BROADCAST_ALERT,
   DEFAULT_FEATURE_KILL_SWITCH,
   DEFAULT_GLOBAL_KILL_SWITCH,
   DEFAULT_PAYMENT_SETTINGS,
@@ -33,7 +40,7 @@ import {
   isSuperAdminUser,
 } from './lib/adminConfig';
 import { DEFAULT_VOICE_ID } from './lib/voiceRegistry';
-import { apiUrl, fetchWithFirebaseAuth } from './lib/apiClient';
+import { apiUrl, fetchWithFirebaseAuth, safeParseJsonResponse } from './lib/apiClient';
 import { auth, googleProvider } from './lib/firebase';
 import {
   buildDefaultPermissions,
@@ -75,7 +82,10 @@ import {
   deleteNoteEntry,
   deleteVoiceAlarm,
   ensureUserProfile,
+  fetchServerSubscriptionStatus,
+  getCurrentIstMonthKey,
   getScopedUsageCount,
+  getTodayIstDateKey,
   incrementScopedUsageCount,
   logScamReport,
   markAlarmTriggered,
@@ -84,6 +94,7 @@ import {
   resolveUserAdminRole,
   subscribeAlarms,
   subscribeAppMasterSwitches,
+  subscribeBroadcastAlert,
   subscribeCallLogs,
   subscribeChats,
   subscribeCodeSnippets,
@@ -93,12 +104,14 @@ import {
   subscribeMediaItems,
   subscribeMessages,
   subscribeNotes,
+  subscribeOwnSessionStatus,
   subscribePaymentSettings,
   subscribePopupBanner,
   subscribePricingSettings,
   subscribeQuotaSettings,
   subscribeUserPaymentRequests,
   subscribeUserProfile,
+  subscribeUserSubscriptionHistory,
   toggleVoiceAlarm,
   updateAgentSettingsInCloud,
   updateMessageActionState,
@@ -107,6 +120,7 @@ import {
   uploadMediaFileToVault,
   upsertUserSessionHeartbeat,
 } from './lib/firestoreService';
+import { PERMANENT_PAID_MONTHLY_QUOTAS } from './lib/plans';
 import type {
   ActiveDrawerSheet,
   AdminRoleType,
@@ -114,6 +128,7 @@ import type {
   AgentPausePrompt,
   AgentSettings,
   AppMasterSwitchesConfig,
+  BroadcastAlertConfig,
   CallLogEntry,
   ChatImageAttachment,
   ChatMessage,
@@ -136,6 +151,8 @@ import type {
   QuotaExceededError,
   QuotaSettingsConfig,
   StreamingReplyState,
+  SubscriptionHistoryEntry,
+  SubscriptionUsageSnapshot,
   TargetApp,
   TokenUsageMetrics,
   UserProfile,
@@ -184,8 +201,16 @@ export default function App() {
   const [globalKillSwitch, setGlobalKillSwitch] = useState<GlobalKillSwitchConfig>(
     DEFAULT_GLOBAL_KILL_SWITCH
   );
+  const [broadcastAlert, setBroadcastAlert] = useState<BroadcastAlertConfig>(
+    DEFAULT_BROADCAST_ALERT
+  );
   const [popupBanner, setPopupBanner] = useState<PopupBannerConfig>(DEFAULT_POPUP_BANNER);
   const [quotaError, setQuotaError] = useState<QuotaExceededError | null>(null);
+  const [subscriptionSnapshot, setSubscriptionSnapshot] =
+    useState<SubscriptionUsageSnapshot | null>(null);
+  const [subscriptionHistory, setSubscriptionHistory] = useState<
+    SubscriptionHistoryEntry[]
+  >([]);
   const [userPaymentRequests, setUserPaymentRequests] = useState<
     PaymentVerificationRequest[]
   >([]);
@@ -209,6 +234,7 @@ export default function App() {
   const isLiveVoiceOpenRef = useRef(isLiveVoiceOpen);
   isLiveVoiceOpenRef.current = isLiveVoiceOpen;
   const [continuousVoiceHud, setContinuousVoiceHud] = useState(false);
+  const [activeNavTab, setActiveNavTab] = useState<BottomNavTab | 'search'>('chat');
   const [activeSheet, setActiveSheet] = useState<ActiveDrawerSheet>(null);
   const [sheetFocusSection, setSheetFocusSection] = useState<
     'voice' | 'android' | 'theme' | null
@@ -241,6 +267,10 @@ export default function App() {
   const localMsgSeqRef = useRef<number>(0);
   const messagesRef = useRef<ChatMessage[]>([]);
   messagesRef.current = messages;
+  const inFlightByScopeRef = useRef<Record<string, ScopeInFlightState>>(inFlightByScope);
+  inFlightByScopeRef.current = inFlightByScope;
+  const authTransitionSeqRef = useRef<number>(0);
+  const lastAuthUidRef = useRef<string | null>(null);
 
   const activeInFlight = inFlightByScope[currentScopeKey];
   const isThinking = Boolean(activeInFlight?.isThinking);
@@ -266,32 +296,64 @@ export default function App() {
     });
   };
 
-  // Firebase Auth listener with exclusive Super-Admin lock
+  const resetUserWorkspaceState = () => {
+    for (const state of Object.values(inFlightByScopeRef.current)) {
+      try {
+        state.abortController?.abort();
+      } catch {
+        // Ignore abort cleanup error
+      }
+    }
+    const nextScope = `ephemeral_${Date.now()}`;
+    creatingChatScopeRef.current = null;
+    activeChatIdRef.current = null;
+    currentScopeKeyRef.current = nextScope;
+    ephemeralChatsRef.current.clear();
+    messagesRef.current = [];
+    setChatPersistWarning(null);
+    setQuotaError(null);
+    setSubscriptionSnapshot(null);
+    setSubscriptionHistory([]);
+    setUserPaymentRequests([]);
+    setChats([]);
+    setActiveChatId(null);
+    setEphemeralScopeId(nextScope);
+    setInFlightByScope({});
+    setMessages([]);
+    setHisabEntries([]);
+    setNotes([]);
+    setCodeSnippets([]);
+    setMediaItems([]);
+    setCallLogs([]);
+    setAlarms([]);
+    setPendingShield(null);
+    setPausePrompt(null);
+    setRingingAlarm(null);
+    setPendingCheckout(null);
+  };
+
+  // Firebase Auth listener with exclusive Super-Admin lock & strict UID-change reset
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      const seq = ++authTransitionSeqRef.current;
+
       if (!fbUser) {
+        lastAuthUidRef.current = null;
         setAdminSession(null);
         setUserProfile(null);
         setProfileLoadError(null);
-        setChatPersistWarning(null);
-        setUserPaymentRequests([]);
-        setChats([]);
-        setActiveChatId(null);
-        ephemeralChatsRef.current.clear();
-        setInFlightByScope({});
-        messagesRef.current = [];
-        setMessages([]);
-        setHisabEntries([]);
-        setNotes([]);
-        setCodeSnippets([]);
-        setMediaItems([]);
-        setCallLogs([]);
-        setAlarms([]);
-        setPausePrompt(null);
-        setRingingAlarm(null);
-        setPendingCheckout(null);
+        resetUserWorkspaceState();
         setAuthReady(true);
         return;
+      }
+
+      if (lastAuthUidRef.current !== fbUser.uid) {
+        lastAuthUidRef.current = fbUser.uid;
+        // Synchronously clear previous user's profile/chats/streams before async loads
+        setAdminSession(null);
+        setUserProfile(null);
+        setProfileLoadError(null);
+        resetUserWorkspaceState();
       }
 
       let activeFbUser = fbUser;
@@ -304,7 +366,8 @@ export default function App() {
       ) {
         try {
           await activeFbUser.reload();
-          if (auth.currentUser) {
+          if (authTransitionSeqRef.current !== seq) return;
+          if (auth.currentUser && auth.currentUser.uid === fbUser.uid) {
             activeFbUser = auth.currentUser;
           }
         } catch {
@@ -321,12 +384,19 @@ export default function App() {
         resolvedEmail,
         activeFbUser.emailVerified
       );
+      if (authTransitionSeqRef.current !== seq || auth.currentUser?.uid !== activeFbUser.uid) {
+        return;
+      }
       if (adminRole) {
         try {
           await activeFbUser.getIdToken(true);
         } catch {
           // Token refresh failure shouldn't block local mount
         }
+        if (authTransitionSeqRef.current !== seq || auth.currentUser?.uid !== activeFbUser.uid) {
+          return;
+        }
+        resetUserWorkspaceState();
         setAdminSession({
           uid: activeFbUser.uid,
           email: resolvedEmail || SUPER_ADMIN_EMAIL,
@@ -349,8 +419,12 @@ export default function App() {
       try {
         setProfileLoadError(null);
         const profile = await ensureUserProfile(activeFbUser, authProvider);
+        if (authTransitionSeqRef.current !== seq || auth.currentUser?.uid !== activeFbUser.uid) {
+          return;
+        }
         setUserProfile(profile);
       } catch (err) {
+        if (authTransitionSeqRef.current !== seq) return;
         console.error('Failed to load user profile:', err);
         setProfileLoadError(
           err instanceof Error
@@ -358,7 +432,9 @@ export default function App() {
             : 'Unable to sync your profile with Cloud Firestore.'
         );
       } finally {
-        setAuthReady(true);
+        if (authTransitionSeqRef.current === seq) {
+          setAuthReady(true);
+        }
       }
     });
 
@@ -369,7 +445,17 @@ export default function App() {
   useEffect(() => {
     const lang = userProfile?.voiceLanguage || 'hinglish';
     void syncNativeAgentSession(lang);
-    const unsubToken = onIdTokenChanged(auth, () => {
+    const unsubToken = onIdTokenChanged(auth, (fbUser) => {
+      if (
+        userProfile?.uid &&
+        fbUser?.uid &&
+        fbUser.uid !== userProfile.uid
+      ) {
+        // Cross-tab auth change detected immediately: clear stale profile before writes fire
+        lastAuthUidRef.current = fbUser.uid;
+        setUserProfile(null);
+        resetUserWorkspaceState();
+      }
       void syncNativeAgentSession(lang);
     });
     return () => unsubToken();
@@ -378,16 +464,36 @@ export default function App() {
   // Real-time Firestore subscriptions scoped by user.uid
   useEffect(() => {
     const uid = userProfile?.uid;
-    if (!uid || adminSession) return;
+    if (!uid || adminSession || auth.currentUser?.uid !== uid) return;
 
-    const unsubProfile = subscribeUserProfile(uid, setUserProfile);
+    const unsubProfile = subscribeUserProfile(uid, (nextProfile) => {
+      if (auth.currentUser?.uid !== uid) return;
+      setUserProfile(nextProfile);
+    });
     const unsubPaymentSettings = subscribePaymentSettings(setPaymentSettings);
     const unsubPricingSettings = subscribePricingSettings(setPricingSettings);
     const unsubQuotaSettings = subscribeQuotaSettings(setQuotaSettings);
     const unsubAppSwitches = subscribeAppMasterSwitches(setAppMasterSwitches);
     const unsubKillSwitch = subscribeFeatureKillSwitch(setFeatureKillSwitch);
+    const unsubBroadcastAlert = subscribeBroadcastAlert(setBroadcastAlert);
     const unsubPopupBanner = subscribePopupBanner(setPopupBanner);
+    const unsubOwnSession = subscribeOwnSessionStatus(uid, async (meta) => {
+      try {
+        const tokenRes = await auth.currentUser?.getIdTokenResult();
+        const authTimeMs = tokenRes?.authTime ? Date.parse(tokenRes.authTime) : 0;
+        if (meta.terminatedAt > 0 && (!authTimeMs || authTimeMs < meta.terminatedAt)) {
+          setAdminSession(null);
+          setUserProfile(null);
+          resetUserWorkspaceState();
+          setProfileLoadError(`Your active session was terminated by ${meta.terminatedBy}. Please sign in again.`);
+          await signOut(auth).catch(() => undefined);
+        }
+      } catch {
+        // Ignore
+      }
+    });
     const unsubUserPayReqs = subscribeUserPaymentRequests(uid, setUserPaymentRequests);
+    const unsubSubHistory = subscribeUserSubscriptionHistory(uid, setSubscriptionHistory);
     const unsubChats = subscribeChats(uid, setChats);
     const unsubHisab = subscribeHisab(uid, setHisabEntries);
     const unsubNotes = subscribeNotes(uid, setNotes);
@@ -408,8 +514,11 @@ export default function App() {
       unsubQuotaSettings();
       unsubAppSwitches();
       unsubKillSwitch();
+      unsubBroadcastAlert();
       unsubPopupBanner();
+      unsubOwnSession();
       unsubUserPayReqs();
+      unsubSubHistory();
       unsubChats();
       unsubHisab();
       unsubNotes();
@@ -420,12 +529,55 @@ export default function App() {
     };
   }, [userProfile?.uid, adminSession]);
 
+  const refreshSubscriptionStatus = async () => {
+    const snap = await fetchServerSubscriptionStatus();
+    if (snap) {
+      setSubscriptionSnapshot(snap);
+    }
+  };
+
+  const latestPaymentReq = Array.isArray(userPaymentRequests)
+    ? userPaymentRequests[0]
+    : undefined;
+
+  useEffect(() => {
+    if (!userProfile?.uid || adminSession) return;
+    let active = true;
+    void fetchServerSubscriptionStatus().then((snap) => {
+      if (active && snap) {
+        setSubscriptionSnapshot(snap);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [
+    userProfile?.uid,
+    userProfile?.activePlan,
+    userProfile?.subscriptionStatus,
+    userProfile?.subscriptionExpiresAt,
+    userProfile?.billingCycleStart,
+    userProfile?.monthlyUsageKey,
+    userProfile?.monthlyMessagesUsed,
+    userProfile?.dailyMessagesUsed,
+    userProfile?.walletMessageCredits,
+    userProfile?.walletMessagesConsumed,
+    quotaSettings.updatedAt,
+    latestPaymentReq?.status,
+    latestPaymentReq?.updatedAt,
+    adminSession,
+  ]);
+
   // Pre-login status hydration + real-time Global Kill-Switch subscription for any signed-in session
   useEffect(() => {
     let active = true;
     fetch(apiUrl('/api/app-status'))
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
+      .then((res) => safeParseJsonResponse<{
+        globalKillSwitch?: Partial<GlobalKillSwitchConfig>;
+        featureKillSwitch?: Partial<FeatureKillSwitchConfig>;
+      }>(res, '/api/app-status'))
+      .then((parsed) => {
+        const data = parsed.ok ? parsed.data : null;
         if (!active || !data) return;
         if (data.globalKillSwitch) {
           setGlobalKillSwitch((prev) => ({ ...prev, ...data.globalKillSwitch }));
@@ -507,7 +659,21 @@ export default function App() {
             currentAction,
           }),
         });
-        const data = await res.json().catch(() => ({}));
+        const hbParsed = await safeParseJsonResponse<{
+          code?: string;
+          error?: string;
+          title?: string;
+          ipAddress?: string;
+        }>(res, '/api/session/heartbeat');
+        const data = hbParsed.data || {};
+        if (res.status === 401 && data?.code === 'SESSION_TERMINATED') {
+          setAdminSession(null);
+          setUserProfile(null);
+          resetUserWorkspaceState();
+          setProfileLoadError(typeof data.error === 'string' ? data.error : 'Your active session was terminated by an administrator.');
+          await signOut(auth).catch(() => undefined);
+          return;
+        }
         if (res.status === 503 && data?.code === 'APP_SHUTDOWN') {
           setGlobalKillSwitch((prev) => ({
             ...prev,
@@ -550,18 +716,18 @@ export default function App() {
   // Active saved chat messages subscription (normal chats stay isolated per scope)
   useEffect(() => {
     const uid = userProfile?.uid;
-    if (!uid || !activeChatId) {
+    if (!uid || adminSession || !activeChatId || auth.currentUser?.uid !== uid) {
       return;
     }
 
     const expectedChatId = activeChatId;
     const unsub = subscribeMessages(uid, expectedChatId, (cloudMessages) => {
-      if (activeChatIdRef.current !== expectedChatId) return;
+      if (activeChatIdRef.current !== expectedChatId || auth.currentUser?.uid !== uid) return;
       messagesRef.current = cloudMessages;
       setMessages(cloudMessages);
     });
     return () => unsub();
-  }, [userProfile?.uid, activeChatId]);
+  }, [userProfile?.uid, adminSession, activeChatId]);
 
   // Proactive Voice & Smart Lock-Screen Alarm scheduler
   useEffect(() => {
@@ -615,41 +781,58 @@ export default function App() {
     },
     targetScopeKey?: string
   ): Promise<string> => {
-    if (chatId && chatId !== 'ephemeral') {
-      let persistedContent = msg.content || '';
-      if (msg.attachedImage?.dataUrl) {
-        const uploadedUrl = await uploadGeneratedChatImage(uid, msg.attachedImage.dataUrl, {
-          title: (msg.content || 'Chat Photo').slice(0, 80),
-          summary: 'Photo shared in chat — auto-saved to Media Vault',
-          saveToMediaVault: featureKillSwitch.mediaVault !== false,
-        });
-        if (uploadedUrl) {
-          persistedContent = `![Uploaded image](${uploadedUrl})\n\n${persistedContent}`.trim();
+    const resolvedScope = targetScopeKey || currentScopeKeyRef.current;
+    const liveAuthUid = auth.currentUser?.uid;
+
+    // Never dispatch a Firestore write when Firebase Auth UID differs from the target path UID
+    if (chatId && chatId !== 'ephemeral' && liveAuthUid === uid) {
+      try {
+        let persistedContent = msg.content || '';
+        if (msg.attachedImage?.dataUrl) {
+          const uploadedUrl = await uploadGeneratedChatImage(uid, msg.attachedImage.dataUrl, {
+            title: (msg.content || 'Chat Photo').slice(0, 80),
+            summary: 'Photo shared in chat — auto-saved to Media Vault',
+            saveToMediaVault: featureKillSwitch.mediaVault !== false,
+          });
+          if (uploadedUrl) {
+            persistedContent = `![Uploaded image](${uploadedUrl})\n\n${persistedContent}`.trim();
+          }
         }
-      }
-      if (msg.generatedImage?.dataUrl) {
-        const imageUrl = await uploadGeneratedChatImage(uid, msg.generatedImage.dataUrl, {
-          title: (msg.generatedImage.prompt || 'AI Generated Image').slice(0, 80),
-          summary: `AI Image (${msg.generatedImage.aspectRatio}) — auto-saved from chat`,
-          saveToMediaVault: featureKillSwitch.mediaVault !== false,
-        });
-        if (imageUrl) {
-          const safeAlt = msg.generatedImage.prompt.replace(/[\[\]\n]/g, ' ').slice(0, 80);
-          persistedContent = `![${safeAlt}](${imageUrl})\n\n${persistedContent}`.trim();
+        if (msg.generatedImage?.dataUrl) {
+          const imageUrl = await uploadGeneratedChatImage(uid, msg.generatedImage.dataUrl, {
+            title: (msg.generatedImage.prompt || 'AI Generated Image').slice(0, 80),
+            summary: `AI Image (${msg.generatedImage.aspectRatio}) — auto-saved from chat`,
+            saveToMediaVault: featureKillSwitch.mediaVault !== false,
+          });
+          if (imageUrl) {
+            const safeAlt = msg.generatedImage.prompt.replace(/[\[\]\n]/g, ' ').slice(0, 80);
+            persistedContent = `![${safeAlt}](${imageUrl})\n\n${persistedContent}`.trim();
+          }
         }
+        // Re-check auth UID right before Firestore write in case an auth switch occurred during upload
+        if (auth.currentUser?.uid !== uid) {
+          return makeLocalMessageId();
+        }
+        const safeContent = persistedContent.trim() || (msg.attachedImage ? 'Shared an image.' : 'Done.');
+        return await addChatMessage(uid, chatId, {
+          role: msg.role,
+          content: safeContent,
+          detectedLanguage: msg.detectedLanguage,
+          modelUsed: msg.modelUsed,
+          action: msg.action,
+          memorySaved: msg.memorySaved,
+        });
+      } catch (persistErr) {
+        console.warn('[Chat] Cloud message write failed; keeping message locally:', persistErr);
+        setChatPersistWarning(
+          'Could not sync this message to Cloud Firestore. It is preserved in your active chat view.'
+        );
       }
-      const safeContent = persistedContent.trim() || (msg.attachedImage ? 'Shared an image.' : 'Done.');
-      return await addChatMessage(uid, chatId, {
-        role: msg.role,
-        content: safeContent,
-        detectedLanguage: msg.detectedLanguage,
-        modelUsed: msg.modelUsed,
-        action: msg.action,
-        memorySaved: msg.memorySaved,
-      });
+    } else if (chatId && chatId !== 'ephemeral' && liveAuthUid !== uid) {
+      console.warn('[Chat] Skipped stale cross-account Firestore message write.');
+      return makeLocalMessageId();
     }
 
-    const resolvedScope = targetScopeKey || currentScopeKeyRef.current;
     const existing =
       ephemeralChatsRef.current.get(resolvedScope) ??
       (currentScopeKeyRef.current === resolvedScope ? messagesRef.current : []);
@@ -661,7 +844,7 @@ export default function App() {
     };
     const next = [...existing, localMsg];
     ephemeralChatsRef.current.set(resolvedScope, next);
-    if (currentScopeKeyRef.current === resolvedScope) {
+    if (currentScopeKeyRef.current === resolvedScope && (!liveAuthUid || liveAuthUid === uid)) {
       messagesRef.current = next;
       setMessages(next);
     }
@@ -675,9 +858,18 @@ export default function App() {
     action: AgentAction,
     targetScopeKey?: string
   ): Promise<void> => {
-    if (chatId && chatId !== 'ephemeral' && !messageId.startsWith('local_')) {
-      await updateMessageActionState(uid, chatId, messageId, action);
-      return;
+    if (
+      chatId &&
+      chatId !== 'ephemeral' &&
+      !messageId.startsWith('local_') &&
+      auth.currentUser?.uid === uid
+    ) {
+      try {
+        await updateMessageActionState(uid, chatId, messageId, action);
+        return;
+      } catch (err) {
+        console.warn('[Chat] Cloud action state update failed; updating locally:', err);
+      }
     }
     const resolvedScope = targetScopeKey || currentScopeKeyRef.current;
     const existing =
@@ -804,6 +996,8 @@ export default function App() {
     const nextScope = `ephemeral_${Date.now()}`;
     ephemeralChatsRef.current.set(nextScope, []);
     creatingChatScopeRef.current = null;
+    setActiveSheet(null);
+    setActiveNavTab('chat');
     setQuotaError(null);
     setPendingShield(null);
     setPendingCheckout(null);
@@ -814,6 +1008,8 @@ export default function App() {
   };
 
   const handleSelectChat = (chatId: string) => {
+    setActiveSheet(null);
+    setActiveNavTab('chat');
     if (chatId === activeChatId) return;
     creatingChatScopeRef.current = null;
     setQuotaError(null);
@@ -828,7 +1024,7 @@ export default function App() {
     customTitle?: string,
     overrideScopeKey?: string
   ): Promise<{ chatId: string; lastMessageId: string } | null> => {
-    if (!userProfile) return null;
+    if (!userProfile || auth.currentUser?.uid !== userProfile.uid) return null;
     const uid = userProfile.uid;
     const scopeToSave = overrideScopeKey || currentScopeKeyRef.current;
     const snapshot =
@@ -851,44 +1047,55 @@ export default function App() {
         ? `${rawTitle.slice(0, 44)}…`
         : rawTitle || 'Saved Chat';
 
-    const newChatId = await createChatSession(uid, title);
-    let lastMessageId = '';
-    for (const msg of snapshot) {
-      let persistedContent = msg.content || '';
-      if (msg.attachedImage?.dataUrl) {
-        const uploadedUrl = await uploadGeneratedChatImage(uid, msg.attachedImage.dataUrl, {
-          title: (msg.content || 'Chat Photo').slice(0, 80),
-          summary: 'Photo shared in chat — auto-saved to Media Vault',
-          saveToMediaVault: featureKillSwitch.mediaVault !== false,
-        });
-        if (uploadedUrl) {
-          persistedContent = `![Uploaded image](${uploadedUrl})\n\n${persistedContent}`.trim();
+    try {
+      const newChatId = await createChatSession(uid, title);
+      let lastMessageId = '';
+      for (const msg of snapshot) {
+        if (auth.currentUser?.uid !== uid) return null;
+        let persistedContent = msg.content || '';
+        if (msg.attachedImage?.dataUrl) {
+          const uploadedUrl = await uploadGeneratedChatImage(uid, msg.attachedImage.dataUrl, {
+            title: (msg.content || 'Chat Photo').slice(0, 80),
+            summary: 'Photo shared in chat — auto-saved to Media Vault',
+            saveToMediaVault: featureKillSwitch.mediaVault !== false,
+          });
+          if (uploadedUrl) {
+            persistedContent = `![Uploaded image](${uploadedUrl})\n\n${persistedContent}`.trim();
+          }
         }
-      }
-      if (msg.generatedImage?.dataUrl) {
-        const imageUrl = await uploadGeneratedChatImage(uid, msg.generatedImage.dataUrl, {
-          title: (msg.generatedImage.prompt || 'AI Generated Image').slice(0, 80),
-          summary: `AI Image (${msg.generatedImage.aspectRatio}) — auto-saved from chat`,
-          saveToMediaVault: featureKillSwitch.mediaVault !== false,
-        });
-        if (imageUrl) {
-          const safeAlt = msg.generatedImage.prompt.replace(/[\[\]\n]/g, ' ').slice(0, 80);
-          persistedContent = `![${safeAlt}](${imageUrl})\n\n${persistedContent}`.trim();
+        if (msg.generatedImage?.dataUrl) {
+          const imageUrl = await uploadGeneratedChatImage(uid, msg.generatedImage.dataUrl, {
+            title: (msg.generatedImage.prompt || 'AI Generated Image').slice(0, 80),
+            summary: `AI Image (${msg.generatedImage.aspectRatio}) — auto-saved from chat`,
+            saveToMediaVault: featureKillSwitch.mediaVault !== false,
+          });
+          if (imageUrl) {
+            const safeAlt = msg.generatedImage.prompt.replace(/[\[\]\n]/g, ' ').slice(0, 80);
+            persistedContent = `![${safeAlt}](${imageUrl})\n\n${persistedContent}`.trim();
+          }
         }
+        if (auth.currentUser?.uid !== uid) return null;
+        lastMessageId = await addChatMessage(uid, newChatId, {
+          role: msg.role,
+          content: persistedContent.trim() || 'Shared content',
+          modelUsed: msg.modelUsed,
+          action: msg.action,
+          memorySaved: msg.memorySaved,
+        });
       }
-      lastMessageId = await addChatMessage(uid, newChatId, {
-        role: msg.role,
-        content: persistedContent.trim() || 'Shared content',
-        modelUsed: msg.modelUsed,
-        action: msg.action,
-        memorySaved: msg.memorySaved,
-      });
+      ephemeralChatsRef.current.delete(scopeToSave);
+      if (currentScopeKeyRef.current === scopeToSave) {
+        setActiveChatId(newChatId);
+      }
+      setChatPersistWarning(null);
+      return { chatId: newChatId, lastMessageId };
+    } catch (err) {
+      console.warn('[Chat] Failed to save chat thread to Cloud Firestore:', err);
+      setChatPersistWarning(
+        'Could not save this chat thread to Cloud Firestore. Messages remain preserved locally.'
+      );
+      return null;
     }
-    ephemeralChatsRef.current.delete(scopeToSave);
-    if (currentScopeKeyRef.current === scopeToSave) {
-      setActiveChatId(newChatId);
-    }
-    return { chatId: newChatId, lastMessageId };
   };
 
   const handleRenameChat = async (chatId: string, newTitle: string) => {
@@ -917,24 +1124,57 @@ export default function App() {
     status: 'verified' | 'downgraded'
   ) => {
     if (!userProfile) return;
-    await updateUserPlanInCloud(userProfile.uid, plan, orderId, paymentId, status);
+    // Never activate paid plans purely from client side; only Free downgrade is allowed here
+    if (plan !== 'free' || status !== 'downgraded') {
+      await refreshSubscriptionStatus();
+      return;
+    }
+    try {
+      const res = await fetchWithFirebaseAuth('/api/subscription/downgrade', {
+        method: 'POST',
+      });
+      const parsed = await safeParseJsonResponse<{ subscription?: SubscriptionUsageSnapshot }>(
+        res,
+        '/api/subscription/downgrade'
+      );
+      if (parsed.ok) {
+        if (parsed.data?.subscription) {
+          setSubscriptionSnapshot(parsed.data.subscription);
+        }
+        return;
+      }
+    } catch {
+      // Fallback to Firestore Free downgrade if backend temporarily unreachable
+    }
+    await updateUserPlanInCloud(userProfile.uid, 'free', orderId, paymentId, 'downgraded');
+    await refreshSubscriptionStatus();
   };
 
   const handleSignOut = async () => {
     setActiveSheet(null);
+    setActiveNavTab('chat');
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
       setIsSidebarOpen(false);
     }
+    setAdminSession(null);
+    setUserProfile(null);
+    setProfileLoadError(null);
+    resetUserWorkspaceState();
     await signOut(auth);
   };
 
   const handleSwitchAccount = async () => {
     setActiveSheet(null);
+    setActiveNavTab('chat');
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
       setIsSidebarOpen(false);
     }
+    const prevUid = userProfile?.uid || auth.currentUser?.uid || null;
     try {
-      await signInWithPopup(auth, googleProvider);
+      const cred = await signInWithPopup(auth, googleProvider);
+      if (cred.user?.uid && cred.user.uid !== prevUid) {
+        resetUserWorkspaceState();
+      }
     } catch (err) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
@@ -943,6 +1183,10 @@ export default function App() {
       if (code === 'auth/popup-closed-by-user') {
         return;
       }
+      setAdminSession(null);
+      setUserProfile(null);
+      setProfileLoadError(null);
+      resetUserWorkspaceState();
       await signOut(auth);
     }
   };
@@ -1034,6 +1278,10 @@ export default function App() {
     }
   ) => {
     if (!userProfile || userProfile.isSuspended) return;
+    const liveAuthUid = auth.currentUser?.uid;
+    if (!liveAuthUid || liveAuthUid !== userProfile.uid) {
+      return;
+    }
     const uid = userProfile.uid;
     let targetChatId = activeChatId;
     let originScopeKey = targetChatId || ephemeralScopeId;
@@ -1042,42 +1290,106 @@ export default function App() {
     if (!targetChatId && creatingChatScopeRef.current === originScopeKey) return;
 
     setQuotaError(null);
+    setActiveSheet(null);
+    setActiveNavTab('chat');
     const historySnapshot = messagesRef.current;
     const currentScopedCount = getScopedUsageCount(
       uid,
       quotaSettings.limitScope,
       originScopeKey
     );
-    const activeTierLimit =
-      userProfile.activePlan === 'ultra'
-        ? quotaSettings.ultraLimit
-        : userProfile.activePlan === 'pro'
-          ? quotaSettings.proLimit
-          : quotaSettings.freeLimit;
 
-    if (
-      quotaSettings.enforced &&
-      currentScopedCount >= activeTierLimit &&
-      walletCreditsRemaining <= 0
-    ) {
-      setQuotaError({
-        code: 'QUOTA_EXCEEDED',
-        error: `You've reached your ${quotaSettings.limitScope} limit of ${activeTierLimit} messages on the ${userProfile.activePlan.toUpperCase()} plan. Upgrade your plan to unlock higher capacity.`,
-        limit: activeTierLimit,
-        used: currentScopedCount,
-        scope: quotaSettings.limitScope,
-        activePlan: userProfile.activePlan,
-      });
-      return;
+    const todayKey = getTodayIstDateKey();
+    const monthKey = getCurrentIstMonthKey();
+    const effectivePlan: PlanTier =
+      subscriptionSnapshot?.activePlan ??
+      (userProfile.activePlan !== 'free' &&
+      userProfile.subscriptionExpiresAt &&
+      userProfile.subscriptionExpiresAt <= Date.now()
+        ? 'free'
+        : userProfile.activePlan);
+
+    const freeDailyCap = quotaSettings.freeDailyLimit ?? quotaSettings.freeLimit ?? 10;
+    const freeMonthlyCap =
+      quotaSettings.freeMonthlyLimit ?? Math.max(freeDailyCap * 10, 100);
+    const paidMonthlyCap =
+      effectivePlan === 'ultra'
+        ? quotaSettings.ultraMonthlyLimit ?? PERMANENT_PAID_MONTHLY_QUOTAS.ultra
+        : quotaSettings.proMonthlyLimit ?? PERMANENT_PAID_MONTHLY_QUOTAS.pro;
+
+    const currentDailyUsed =
+      subscriptionSnapshot?.dailyUsed ??
+      (userProfile.dailyUsageDate === todayKey ? Number(userProfile.dailyMessagesUsed || 0) : 0);
+    const currentMonthlyUsed =
+      subscriptionSnapshot?.monthlyUsed ??
+      (effectivePlan === 'free'
+        ? userProfile.monthlyUsageKey === monthKey
+          ? Number(userProfile.monthlyMessagesUsed || 0)
+          : 0
+        : Number(userProfile.monthlyMessagesUsed || 0));
+
+    if (quotaSettings.enforced && walletCreditsRemaining <= 0) {
+      if (effectivePlan === 'free') {
+        if (currentDailyUsed >= freeDailyCap) {
+          setQuotaError({
+            code: 'QUOTA_EXCEEDED',
+            error: `You've used all ${freeDailyCap} Free daily AI messages (${currentDailyUsed}/${freeDailyCap}). Upgrade to Pro (₹399/mo · 100 msgs) or Ultra Pro (₹599/mo · 250 msgs), or wait for midnight IST reset.`,
+            limit: freeDailyCap,
+            used: currentDailyUsed,
+            remaining: 0,
+            dailyUsed: currentDailyUsed,
+            dailyLimit: freeDailyCap,
+            monthlyUsed: currentMonthlyUsed,
+            monthlyLimit: freeMonthlyCap,
+            resetAt: subscriptionSnapshot?.dailyResetAt,
+            scope: 'daily',
+            activePlan: 'free',
+          });
+          return;
+        }
+        if (currentMonthlyUsed >= freeMonthlyCap) {
+          setQuotaError({
+            code: 'QUOTA_EXCEEDED',
+            error: `You've reached your monthly Free quota of ${freeMonthlyCap} AI messages. Upgrade to Pro (₹399/mo) or Ultra Pro (₹599/mo) for more capacity.`,
+            limit: freeMonthlyCap,
+            used: currentMonthlyUsed,
+            remaining: 0,
+            dailyUsed: currentDailyUsed,
+            dailyLimit: freeDailyCap,
+            monthlyUsed: currentMonthlyUsed,
+            monthlyLimit: freeMonthlyCap,
+            resetAt: subscriptionSnapshot?.monthlyResetAt,
+            scope: 'monthly',
+            activePlan: 'free',
+          });
+          return;
+        }
+      } else if (currentMonthlyUsed >= paidMonthlyCap) {
+        setQuotaError({
+          code: 'QUOTA_EXCEEDED',
+          error: `You've used all ${paidMonthlyCap} AI messages in your ${effectivePlan.toUpperCase()} monthly cycle. Renew or upgrade your plan to continue.`,
+          limit: paidMonthlyCap,
+          used: currentMonthlyUsed,
+          remaining: 0,
+          monthlyUsed: currentMonthlyUsed,
+          monthlyLimit: paidMonthlyCap,
+          resetAt: subscriptionSnapshot?.monthlyResetAt,
+          scope: 'monthly',
+          activePlan: effectivePlan,
+        });
+        return;
+      }
     }
 
     if (!targetChatId) {
+      if (auth.currentUser?.uid !== uid) return;
       const pendingScope = originScopeKey;
       creatingChatScopeRef.current = pendingScope;
       try {
         const rawTitle = (text.trim() || (options?.attachedImage ? 'Image Chat' : 'New Chat'));
         const autoTitle = rawTitle.length > 44 ? `${rawTitle.slice(0, 44)}…` : rawTitle;
         const createdChatId = await createChatSession(uid, autoTitle);
+        if (auth.currentUser?.uid !== uid) return;
         targetChatId = createdChatId;
         originScopeKey = createdChatId;
         activeChatIdRef.current = createdChatId;
@@ -1270,7 +1582,13 @@ export default function App() {
           });
 
           if (!response.ok || !response.body) {
-            const errPayload = await response.json().catch(() => ({}));
+            const parsedErr = await safeParseJsonResponse<{
+              code?: string;
+              title?: string;
+              error?: string;
+              subscription?: SubscriptionUsageSnapshot;
+            }>(response, '/api/agent/stream');
+            const errPayload = parsedErr.data || {};
             if (response.status === 503 && errPayload.code === 'APP_SHUTDOWN') {
               setGlobalKillSwitch((prev) => ({
                 ...prev,
@@ -1288,13 +1606,23 @@ export default function App() {
               return;
             }
             if (response.status === 429 && errPayload.code === 'QUOTA_EXCEEDED') {
+              if (errPayload.subscription) {
+                setSubscriptionSnapshot(
+                  errPayload.subscription as SubscriptionUsageSnapshot
+                );
+              } else {
+                void refreshSubscriptionStatus();
+              }
               if (currentScopeKeyRef.current === originScopeKey) {
                 setQuotaError(errPayload as QuotaExceededError);
               }
               clearScopeInFlight(originScopeKey);
               return;
             }
-            const errMessage = errPayload.error || 'Gemini Agent request failed.';
+            const errMessage =
+              errPayload.error ||
+              parsedErr.errorMessage ||
+              'Gemini Agent request failed.';
             if (
               response.status === 503 &&
               clientAttempt === 0 &&
@@ -1446,13 +1774,19 @@ export default function App() {
       const doneImage =
         (data.generatedImage as GeneratedChatImage | undefined) || streamedGeneratedImage;
 
+      if (data.subscription && typeof data.subscription === 'object') {
+        setSubscriptionSnapshot(data.subscription as SubscriptionUsageSnapshot);
+      } else {
+        void refreshSubscriptionStatus();
+      }
+
       if (data.usedWalletCredit) {
-        void consumeWalletMessageCredit(uid, userProfile);
+        void consumeWalletMessageCredit(uid, userProfile).catch(() => undefined);
       }
 
       const tokenUsage = data.tokenUsage as TokenUsageMetrics | undefined;
       if (tokenUsage && tokenUsage.totalTokens > 0) {
-        void recordUserTokenUsage(uid, userProfile, tokenUsage);
+        void recordUserTokenUsage(uid, userProfile, tokenUsage).catch(() => undefined);
       }
 
       let builtAction: AgentAction | undefined;
@@ -1499,7 +1833,7 @@ export default function App() {
       }
 
       let savedMemory: MemorySaveRecord | undefined;
-      if (data.hasMemorySave && data.memorySave) {
+      if (data.hasMemorySave && data.memorySave && auth.currentUser?.uid === uid) {
         const memCandidate = data.memorySave as MemorySaveRecord;
         const allowedMemory =
           (memCandidate.kind === 'hisab' && featureKillSwitch.autoHisab !== false) ||
@@ -1507,26 +1841,44 @@ export default function App() {
           memCandidate.kind === 'note';
         if (allowedMemory) {
           savedMemory = memCandidate;
-          await persistMemoryRecord(uid, savedMemory);
+          try {
+            await persistMemoryRecord(uid, savedMemory);
+          } catch (memErr) {
+            console.warn('[Memory] Failed to persist auto-memory record:', memErr);
+          }
         }
       }
 
-      if (data.hasAlarm && data.alarm && featureKillSwitch.voiceAlarms !== false) {
+      if (
+        data.hasAlarm &&
+        data.alarm &&
+        featureKillSwitch.voiceAlarms !== false &&
+        auth.currentUser?.uid === uid
+      ) {
         const alarmReq = data.alarm as {
           title: string;
           spokenMessage: string;
           timeHHMM: string;
           repeatDaily: boolean;
         };
-        const alarmId = await addVoiceAlarm(uid, alarmReq);
-        scheduleNativeAndroidAlarm({
-          id: alarmId,
-          uid,
-          ...alarmReq,
-          enabled: true,
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        });
+        try {
+          const alarmId = await addVoiceAlarm(uid, alarmReq);
+          scheduleNativeAndroidAlarm({
+            id: alarmId,
+            uid,
+            ...alarmReq,
+            enabled: true,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          });
+        } catch (alarmErr) {
+          console.warn('[Alarm] Failed to persist voice alarm:', alarmErr);
+        }
+      }
+
+      if (auth.currentUser?.uid !== uid) {
+        clearScopeInFlight(originScopeKey);
+        return;
       }
 
       const finalText = String(data.replyText || streamedAccumulated || 'Done.');
@@ -1666,7 +2018,7 @@ export default function App() {
       clearScopeInFlight(originScopeKey);
 
       if (isAbort) {
-        if (streamedAccumulated.trim() || streamedGeneratedImage) {
+        if ((streamedAccumulated.trim() || streamedGeneratedImage) && auth.currentUser?.uid === uid) {
           await appendChatMessage(
             uid,
             targetChatId,
@@ -1681,19 +2033,21 @@ export default function App() {
         return;
       }
 
-      const errMessage =
-        err instanceof Error
-          ? err.message
-          : 'Unable to reach the Gemini agent backend.';
-      await appendChatMessage(
-        uid,
-        targetChatId,
-        {
-          role: 'assistant',
-          content: `Error: ${errMessage}`,
-        },
-        originScopeKey
-      );
+      if (auth.currentUser?.uid === uid) {
+        const errMessage =
+          err instanceof Error
+            ? err.message
+            : 'Unable to reach the Gemini agent backend.';
+        await appendChatMessage(
+          uid,
+          targetChatId,
+          {
+            role: 'assistant',
+            content: `Error: ${errMessage}`,
+          },
+          originScopeKey
+        );
+      }
     } finally {
       sessionActionRef.current = 'Active on Chat';
       clearScopeInFlight(originScopeKey);
@@ -1851,7 +2205,15 @@ export default function App() {
             voiceLanguage: userProfile?.voiceLanguage || 'hinglish',
           }),
         });
-        const taskData = await res.json();
+        const taskParsed = await safeParseJsonResponse<{
+          code?: string;
+          title?: string;
+          error?: string;
+          mode?: string;
+          artifact?: AgentAction['deliveredArtifact'];
+          capturedOutput?: string;
+        }>(res, '/api/execute-autonomous-task');
+        const taskData = taskParsed.data || {};
         if (res.status === 503 && taskData?.code === 'APP_SHUTDOWN') {
           setGlobalKillSwitch((prev) => ({
             ...prev,
@@ -1863,8 +2225,8 @@ export default function App() {
           }));
           throw new Error(taskData.error || 'App temporarily paused for maintenance.');
         }
-        if (!res.ok) {
-          throw new Error(taskData.error || 'Autonomous task execution failed.');
+        if (!taskParsed.ok) {
+          throw new Error(taskParsed.errorMessage || 'Autonomous task execution failed.');
         }
 
         if (taskData.mode === 'app_artifact' && taskData.artifact) {
@@ -2011,8 +2373,9 @@ export default function App() {
 
   if (!authReady) {
     return (
-      <div className="h-dvh w-full bg-white dark:bg-[#212121] text-[#0d0d0d] dark:text-[#ececec] flex items-center justify-center">
-        <Loader2 className="w-6 h-6 animate-spin text-[#6e6e80] dark:text-[#9b9b9b]" />
+      <div className="h-dvh w-full cosmic-canvas text-slate-900 dark:text-slate-100 flex flex-col items-center justify-center gap-4">
+        <RobotMascot variant="avatar" className="w-12 h-12" />
+        <Loader2 className="w-5 h-5 animate-spin text-blue-500 dark:text-cyan-400" />
       </div>
     );
   }
@@ -2026,25 +2389,25 @@ export default function App() {
 
   if (globalKillSwitch.appShutdown && (adminSession || userProfile) && !isFounderSignedIn) {
     return (
-      <div className="min-h-dvh w-full bg-white dark:bg-[#212121] text-[#0d0d0d] dark:text-[#ececec] flex items-center justify-center p-6">
-        <div className="max-w-md w-full rounded-2xl bg-[#f9f9f9] dark:bg-[#2f2f2f] border border-rose-500/30 p-7 text-center space-y-4">
+      <div className="min-h-dvh w-full cosmic-canvas text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-3xl cosmic-card cosmic-card-glow border border-rose-500/35 p-7 text-center space-y-4">
           <div className="w-12 h-12 rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center mx-auto">
             <Ban className="w-6 h-6 text-rose-500 dark:text-rose-400" />
           </div>
-          <h1 className="font-display text-xl font-semibold text-[#0d0d0d] dark:text-[#ececec]">
+          <h1 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
             {globalKillSwitch.shutdownTitle || 'App Temporarily Paused'}
           </h1>
-          <p className="text-xs sm:text-sm text-[#6e6e80] dark:text-[#b4b4b4] leading-relaxed">
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
             {globalKillSwitch.shutdownMessage ||
               'AI Memory Pass is temporarily paused for maintenance by the Founder. Access will resume shortly.'}
           </p>
-          <p className="text-[11px] font-mono text-[#6e6e80] dark:text-[#9b9b9b]">
+          <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
             Account: {signedInEmail || userProfile?.phone || adminSession?.uid || userProfile?.uid}
           </p>
           <button
             type="button"
             onClick={() => void handleSignOut()}
-            className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-black/[0.06] dark:bg-[#212121] hover:bg-black/[0.1] dark:hover:bg-[#171717] border border-black/[0.08] dark:border-white/[0.1] text-sm font-medium text-[#0d0d0d] dark:text-[#ececec] flex items-center justify-center gap-2 cursor-pointer"
+            className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-white/[0.06] hover:bg-slate-200 dark:hover:bg-white/[0.1] border border-slate-200 dark:border-white/10 text-sm font-medium text-slate-900 dark:text-white flex items-center justify-center gap-2 cursor-pointer"
           >
             <LogOut className="w-4 h-4 text-amber-500" />
             <span>Sign Out</span>
@@ -2071,15 +2434,15 @@ export default function App() {
   if (!userProfile) {
     if (auth.currentUser && profileLoadError) {
       return (
-        <div className="min-h-dvh w-full bg-white dark:bg-[#212121] text-[#0d0d0d] dark:text-[#ececec] flex items-center justify-center p-6">
-          <div className="max-w-md w-full rounded-2xl bg-[#f9f9f9] dark:bg-[#2f2f2f] border border-amber-500/35 p-7 text-center space-y-4">
+        <div className="min-h-dvh w-full cosmic-canvas text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
+          <div className="max-w-md w-full rounded-3xl cosmic-card cosmic-card-glow border border-amber-500/35 p-7 text-center space-y-4">
             <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mx-auto">
               <AlertTriangle className="w-6 h-6 text-amber-500" />
             </div>
-            <h1 className="font-display text-xl font-semibold text-[#0d0d0d] dark:text-[#ececec]">
+            <h1 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
               Cloud Profile Sync Interrupted
             </h1>
-            <p className="text-xs sm:text-sm text-[#6e6e80] dark:text-[#b4b4b4] leading-relaxed">
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
               Signed in as {auth.currentUser.email || auth.currentUser.phoneNumber || auth.currentUser.uid}, but Cloud Firestore did not respond: {profileLoadError}
             </p>
             <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
@@ -2098,6 +2461,7 @@ export default function App() {
                         : 'google';
                   try {
                     const p = await ensureUserProfile(fbUser, authProvider);
+                    if (auth.currentUser?.uid !== fbUser.uid) return;
                     setUserProfile(p);
                   } catch (err) {
                     setProfileLoadError(
@@ -2113,7 +2477,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => void handleSignOut()}
-                className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-black/[0.06] dark:bg-[#212121] hover:bg-black/[0.1] dark:hover:bg-[#171717] border border-black/[0.08] dark:border-white/[0.1] text-sm font-medium text-[#0d0d0d] dark:text-[#ececec] flex items-center justify-center gap-2 cursor-pointer"
+                className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-white/[0.06] hover:bg-slate-200 dark:hover:bg-white/[0.1] border border-slate-200 dark:border-white/10 text-sm font-medium text-slate-900 dark:text-white flex items-center justify-center gap-2 cursor-pointer"
               >
                 <LogOut className="w-4 h-4 text-amber-500" />
                 <span>Sign Out</span>
@@ -2138,25 +2502,25 @@ export default function App() {
 
   if (userProfile.isSuspended) {
     return (
-      <div className="min-h-dvh w-full bg-white dark:bg-[#212121] text-[#0d0d0d] dark:text-[#ececec] flex items-center justify-center p-6">
-        <div className="max-w-md w-full rounded-2xl bg-[#f9f9f9] dark:bg-[#2f2f2f] border border-rose-500/30 p-7 text-center space-y-4">
+      <div className="min-h-dvh w-full cosmic-canvas text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-3xl cosmic-card cosmic-card-glow border border-rose-500/35 p-7 text-center space-y-4">
           <div className="w-12 h-12 rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center mx-auto">
             <Ban className="w-6 h-6 text-rose-500 dark:text-rose-400" />
           </div>
-          <h1 className="font-display text-xl font-semibold text-[#0d0d0d] dark:text-[#ececec]">
+          <h1 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
             Account Suspended
           </h1>
-          <p className="text-xs sm:text-sm text-[#6e6e80] dark:text-[#b4b4b4] leading-relaxed">
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
             {userProfile.suspendedReason ||
               'Your access to AI Memory Pass has been temporarily suspended by the Super Admin.'}
           </p>
-          <p className="text-[11px] font-mono text-[#6e6e80] dark:text-[#9b9b9b]">
+          <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
             Account: {userProfile.email || userProfile.phone || userProfile.uid}
           </p>
           <button
             type="button"
             onClick={() => void handleSignOut()}
-            className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-black/[0.06] dark:bg-[#212121] hover:bg-black/[0.1] dark:hover:bg-[#171717] border border-black/[0.08] dark:border-white/[0.1] text-sm font-medium text-[#0d0d0d] dark:text-[#ececec] flex items-center justify-center gap-2 cursor-pointer"
+            className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-white/[0.06] hover:bg-slate-200 dark:hover:bg-white/[0.1] border border-slate-200 dark:border-white/10 text-sm font-medium text-slate-900 dark:text-white flex items-center justify-center gap-2 cursor-pointer"
           >
             <LogOut className="w-4 h-4 text-amber-500" />
             <span>Sign Out</span>
@@ -2171,10 +2535,11 @@ export default function App() {
     preferredVoice: userProfile.preferredVoice || DEFAULT_VOICE_ID,
     securityShieldAlwaysOn: userProfile.securityShieldAlwaysOn,
     callSecretaryEnabled: userProfile.callSecretaryEnabled,
-    enabledApps: userProfile.enabledApps,
+    enabledApps: userProfile.enabledApps || {},
   };
 
-  const flaggedCalls = callLogs.filter(
+  const safeCallLogs = Array.isArray(callLogs) ? callLogs : [];
+  const flaggedCalls = safeCallLogs.filter(
     (c) => (c.riskLevel === 'scam' || c.riskLevel === 'suspicious') && !c.dismissedAlert
   );
 
@@ -2182,8 +2547,81 @@ export default function App() {
     (entry) => effectiveEnabledApps[entry.name] !== false
   ).length;
 
+  // Immediate reactive alignment: if Firestore userProfile updates activePlan (e.g. Admin Approval), reflect live plan/quota instantly even before /api/subscription/status resolves
+  const alignedSubscriptionSnapshot: SubscriptionUsageSnapshot | null = subscriptionSnapshot
+    ? subscriptionSnapshot.activePlan === userProfile.activePlan
+      ? subscriptionSnapshot
+      : (() => {
+          const nextPlan = userProfile.activePlan;
+          const freeDaily = quotaSettings.freeDailyLimit ?? quotaSettings.freeLimit ?? 10;
+          const freeMonthly = quotaSettings.freeMonthlyLimit ?? Math.max(freeDaily * 10, 100);
+          const nextMonthlyLimit =
+            nextPlan === 'ultra'
+              ? quotaSettings.ultraMonthlyLimit ?? 250
+              : nextPlan === 'pro'
+                ? quotaSettings.proMonthlyLimit ?? 100
+                : freeMonthly;
+          const nextMonthlyUsed =
+            nextPlan === 'free'
+              ? userProfile.monthlyMessagesUsed ?? 0
+              : 0;
+          const nextDailyLimit = nextPlan === 'free' ? freeDaily : null;
+          const nextDailyUsed = userProfile.dailyMessagesUsed ?? 0;
+          return {
+            ...subscriptionSnapshot,
+            activePlan: nextPlan,
+            planName:
+              nextPlan === 'ultra' ? 'Ultra Pro' : nextPlan === 'pro' ? 'Pro' : 'Free',
+            monthlyPriceInr:
+              nextPlan === 'ultra' ? 599 : nextPlan === 'pro' ? 399 : 0,
+            subscriptionStatus:
+              userProfile.subscriptionStatus || (nextPlan === 'free' ? 'free' : 'active'),
+            subscriptionExpiresAt: userProfile.subscriptionExpiresAt ?? null,
+            dailyLimit: nextDailyLimit,
+            dailyUsed: nextDailyUsed,
+            dailyRemaining:
+              nextDailyLimit !== null ? Math.max(0, nextDailyLimit - nextDailyUsed) : null,
+            monthlyLimit: nextMonthlyLimit,
+            monthlyUsed: nextMonthlyUsed,
+            monthlyRemaining: Math.max(0, nextMonthlyLimit - nextMonthlyUsed),
+            walletCreditsRemaining,
+          };
+        })()
+    : null;
+
+  const quotaRemainingLabel = alignedSubscriptionSnapshot
+    ? alignedSubscriptionSnapshot.activePlan === 'free'
+      ? `${alignedSubscriptionSnapshot.dailyRemaining ?? 0}d · ${alignedSubscriptionSnapshot.monthlyRemaining}m`
+      : `${alignedSubscriptionSnapshot.monthlyRemaining} left`
+    : userProfile.activePlan === 'free'
+      ? `${Math.max(0, (quotaSettings.freeDailyLimit ?? 10) - (userProfile.dailyMessagesUsed ?? 0))}d`
+      : `${Math.max(
+          0,
+          (userProfile.activePlan === 'ultra'
+            ? quotaSettings.ultraMonthlyLimit ?? 250
+            : quotaSettings.proMonthlyLimit ?? 100) - (userProfile.monthlyMessagesUsed ?? 0)
+        )} left`;
+
+  const derivedBottomTab: BottomNavTab =
+    activeSheet === 'app-control' || (!activeSheet && activeNavTab === 'automation')
+      ? 'automation'
+      : activeSheet === 'upgrade' || (!activeSheet && activeNavTab === 'profile')
+        ? 'profile'
+        : (!activeSheet && activeNavTab === 'more') ||
+            (activeSheet !== null &&
+              [
+                'media-vault',
+                'code-vault',
+                'hisab-notes',
+                'call-shield',
+                'alarms',
+                'agent-settings',
+              ].includes(activeSheet))
+          ? 'more'
+          : 'chat';
+
   return (
-    <div className="h-dvh w-full bg-white dark:bg-[#212121] text-[#0d0d0d] dark:text-[#ececec] flex overflow-hidden transition-colors">
+    <div className="h-dvh w-full cosmic-canvas text-slate-900 dark:text-slate-100 flex overflow-hidden transition-colors">
       <SideDrawer
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
@@ -2196,6 +2634,7 @@ export default function App() {
         totalAppCount={UNIVERSAL_APP_REGISTRY.length}
         featureKillSwitch={featureKillSwitch}
         walletCreditsRemaining={walletCreditsRemaining}
+        quotaRemainingLabel={quotaRemainingLabel}
         onSetTheme={setTheme}
         onNewChat={handleNewChat}
         onSelectChat={handleSelectChat}
@@ -2206,6 +2645,10 @@ export default function App() {
           await handleSaveCurrentChat();
         }}
         onOpenSheet={setActiveSheet}
+        onOpenSearchChats={() => {
+          setActiveSheet(null);
+          setActiveNavTab('search');
+        }}
         onSwitchAccount={handleSwitchAccount}
         onSignOut={handleSignOut}
       />
@@ -2220,10 +2663,19 @@ export default function App() {
           onChangeComposerMode={setComposerMode}
           currentPlan={userProfile.activePlan}
           onOpenUpgrade={() => setActiveSheet('upgrade')}
+          onOpenSearchChats={() => {
+            setActiveSheet(null);
+            setActiveNavTab('search');
+          }}
+        />
+
+        <BroadcastAlertBanner
+          alert={broadcastAlert}
+          userPlan={userProfile.activePlan}
         />
 
         {chatPersistWarning && (
-          <div className="px-4 py-2 bg-amber-500/12 border-b border-amber-500/25 flex items-center justify-between gap-3 text-xs text-amber-800 dark:text-amber-200">
+          <div className="px-4 py-2 bg-amber-500/12 border-b border-amber-500/25 flex items-center justify-between gap-3 text-xs text-amber-800 dark:text-amber-200 shrink-0">
             <span className="truncate">{chatPersistWarning}</span>
             <div className="flex items-center gap-2 shrink-0">
               {!activeChatId && messages.length > 0 && (
@@ -2253,294 +2705,98 @@ export default function App() {
           </div>
         )}
 
-        <ChatCanvas
-          activeChatId={currentScopeKey}
-          messages={messages}
-          isThinking={isThinking}
-          processingSteps={processingSteps}
-          streamingReply={streamingReply}
-          composerMode={composerMode}
-          onChangeComposerMode={setComposerMode}
-          voiceLanguage={userProfile.voiceLanguage}
-          preferredVoice={userProfile.preferredVoice || DEFAULT_VOICE_ID}
-          featureKillSwitch={featureKillSwitch}
-          quotaError={quotaError}
-          onDismissQuotaError={() => setQuotaError(null)}
-          onOpenUpgrade={() => setActiveSheet('upgrade')}
-          onOpenAppControl={() => setActiveSheet('app-control')}
-          onOpenLiveVoice={() => {
-            if (featureKillSwitch.liveVoiceMode !== false) {
-              setIsLiveVoiceOpen(true);
-            }
-          }}
-          onSendMessage={handleSendMessage}
-          onStopGenerating={() => handleStopGenerating(currentScopeKey)}
-          onOpenShieldForAction={(action, messageId) => {
-            setPendingShield({
-              chatId: activeChatId || 'ephemeral',
-              messageId,
-              action,
-            });
-          }}
-          onOpenCheckoutForAction={(action, messageId) => {
-            setPendingCheckout({
-              chatId: activeChatId || 'ephemeral',
-              messageId,
-              action,
-            });
-          }}
-        />
-      </div>
-
-      <LiveVoiceOverlay
-        isOpen={isLiveVoiceOpen && featureKillSwitch.liveVoiceMode !== false}
-        onClose={() => setIsLiveVoiceOpen(false)}
-        messages={messages}
-        isThinking={isThinking}
-        processingSteps={processingSteps}
-        streamingReplyText={streamingReply?.text}
-        voiceLanguage={userProfile.voiceLanguage}
-        preferredVoice={userProfile.preferredVoice || DEFAULT_VOICE_ID}
-        continuousBackgroundVoice={continuousVoiceHud}
-        onToggleContinuousBackgroundVoice={(next) => {
-          setContinuousVoiceHud(next);
-          if (next) {
-            requestNativeAudioPermission();
-            void syncNativeAgentSession(userProfile.voiceLanguage);
-            showFloatingHud('AI Memory Pass', 'Continuous Voice Bridge active');
-          } else {
-            hideFloatingHud();
-          }
-        }}
-        onSendMessage={handleSendMessage}
-        onOpenVoiceSettings={() => {
-          setSheetFocusSection('voice');
-          setActiveSheet('agent-settings');
-        }}
-      />
-
-      <AnnouncementPopupModal banner={popupBanner} />
-
-      <SecurityShieldModal
-        action={pendingShield?.action ?? null}
-        onApprove={handleApproveShield}
-        onCancel={handleCancelShield}
-      />
-
-      <CheckoutStopModal
-        action={pendingCheckout?.action ?? null}
-        onProceedToPayment={async () => {
-          if (!pendingCheckout) return;
-          const { chatId, messageId, action } = pendingCheckout;
-          setPendingCheckout(null);
-          await executeAndroidOSAction(action, {
-            launch_app: true,
-            accessibility_input: false,
-            auto_submit: false,
-            clipboard_handoff: true,
-          });
-          await patchMessageActionState(userProfile.uid, chatId, messageId, {
-            ...action,
-            status: 'executed',
-            liveStepIndex: action.steps.length,
-            executionNote: `Confirmed by user: handed off cleanly to ${action.app} payment screen.`,
-          });
-          await appendChatMessage(userProfile.uid, chatId, {
-            role: 'assistant',
-            content: `Approved! ${action.app} payment/booking screen open kar di gayi hai.`,
-          });
-        }}
-        onHandleMyself={async () => {
-          if (!pendingCheckout) return;
-          const { chatId, messageId, action } = pendingCheckout;
-          setPendingCheckout(null);
-          await patchMessageActionState(userProfile.uid, chatId, messageId, {
-            ...action,
-            status: 'executed',
-            liveStepIndex: action.steps.length,
-            executionNote: `Handed over to user to complete payment manually inside ${action.app}.`,
-          });
-          await appendChatMessage(userProfile.uid, chatId, {
-            role: 'assistant',
-            content: `Thik hai sir, ${action.app} ka order aapke liye ready hai. Aap khud payment complete kar sakte hain.`,
-          });
-        }}
-        onCancelOrder={async () => {
-          if (!pendingCheckout) return;
-          const { chatId, messageId, action } = pendingCheckout;
-          setPendingCheckout(null);
-          await patchMessageActionState(userProfile.uid, chatId, messageId, {
-            ...action,
-            status: 'cancelled',
-            executionNote: `Cancelled before payment by user.`,
-          });
-          await appendChatMessage(userProfile.uid, chatId, {
-            role: 'assistant',
-            content: `${action.app} order payment se pehle safely cancel kar diya gaya hai.`,
-          });
-        }}
-      />
-
-      <PricingModal
-        isOpen={activeSheet === 'upgrade'}
-        user={userProfile}
-        paymentSettings={paymentSettings}
-        pricingSettings={pricingSettings}
-        userPaymentRequests={userPaymentRequests}
-        onPlanUpdated={handlePlanUpdated}
-        onClose={() => setActiveSheet(null)}
-      />
-
-      <AppControlCenterModal
-        isOpen={activeSheet === 'app-control'}
-        onClose={() => {
-          setActiveSheet(null);
-          setAppControlQuery('');
-          setHighlightedApp(null);
-        }}
-        settings={currentSettings}
-        masterAppSwitches={appMasterSwitches.apps}
-        initialSearchQuery={appControlQuery}
-        highlightedApp={highlightedApp}
-        onUpdateSettings={async (next) => {
-          await updateAgentSettingsInCloud(userProfile.uid, next);
-        }}
-        onTriggerSampleCommand={(cmd) => {
-          void handleSendMessage(cmd);
-        }}
-      />
-
-      <CallSecretaryModal
-        isOpen={activeSheet === 'call-shield'}
-        onClose={() => setActiveSheet(null)}
-        ownerName={userProfile.name}
-        voiceLanguage={userProfile.voiceLanguage}
-        callSecretaryEnabled={userProfile.callSecretaryEnabled}
-        onToggleCallSecretary={async (enabled) => {
-          await updateAgentSettingsInCloud(userProfile.uid, {
-            ...currentSettings,
-            callSecretaryEnabled: enabled,
-          });
-        }}
-        callLogs={callLogs}
-        onSaveScreenedCall={async (entry) => {
-          await addCallLog(userProfile.uid, entry);
-        }}
-        onDeleteCallLog={async (id) => {
-          await deleteCallLog(userProfile.uid, id);
-        }}
-        onReportScamCall={async (report) => {
-          await logScamReport({
-            uid: userProfile.uid,
-            userEmail: userProfile.email || '',
-            ...report,
-          });
-        }}
-      />
-
-      <VoiceAlarmsModal
-        isOpen={activeSheet === 'alarms'}
-        onClose={() => setActiveSheet(null)}
-        voiceLanguage={userProfile.voiceLanguage}
-        alarms={alarms}
-        onAddAlarm={async (alarm) => {
-          const alarmId = await addVoiceAlarm(userProfile.uid, alarm);
-          scheduleNativeAndroidAlarm({
-            id: alarmId,
-            uid: userProfile.uid,
-            ...alarm,
-            enabled: true,
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-          });
-        }}
-        onToggleAlarm={async (id, enabled) => {
-          await toggleVoiceAlarm(userProfile.uid, id, enabled);
-        }}
-        onDeleteAlarm={async (id) => {
-          await deleteVoiceAlarm(userProfile.uid, id);
-        }}
-      />
-
-      <RingingAlarmOverlay
-        alarm={ringingAlarm}
-        onDismiss={() => setRingingAlarm(null)}
-        onSnooze={async () => {
-          if (!ringingAlarm) return;
-          const snoozed = new Date(Date.now() + 5 * 60 * 1000);
-          const hhmm = `${String(snoozed.getHours()).padStart(2, '0')}:${String(
-            snoozed.getMinutes()
-          ).padStart(2, '0')}`;
-          const alarmId = await addVoiceAlarm(userProfile.uid, {
-            title: `${ringingAlarm.title} (Snoozed)`,
-            spokenMessage: ringingAlarm.spokenMessage,
-            timeHHMM: hhmm,
-            repeatDaily: false,
-          });
-          scheduleNativeAndroidAlarm({
-            id: alarmId,
-            uid: userProfile.uid,
-            title: `${ringingAlarm.title} (Snoozed)`,
-            spokenMessage: ringingAlarm.spokenMessage,
-            timeHHMM: hhmm,
-            repeatDaily: false,
-            enabled: true,
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-          });
-          setRingingAlarm(null);
-        }}
-      />
-
-      <AgentPauseModal
-        pausePrompt={pausePrompt}
-        onUpdateApp={() => {
-          if (!pausePrompt) return;
-          openPlayStoreForApp(pausePrompt.packageName);
-          setPausePrompt(null);
-        }}
-        onHandleMyself={() => {
-          if (!pausePrompt) return;
-          const { chatId, messageId } = pausePrompt;
-          const targetMsg = messagesRef.current.find((m) => m.id === messageId);
-          setPausePrompt(null);
-          if (targetMsg?.action) {
-            void runApprovedAction(
-              userProfile.uid,
-              chatId,
-              messageId,
-              targetMsg.action,
-              {
-                launch_app: true,
-                accessibility_input: true,
-                auto_submit: true,
-                clipboard_handoff: true,
-                deliver_result: Boolean(targetMsg.action.deliverResultInApp),
-              }
-            );
-          }
-        }}
-        onCancel={async () => {
-          if (!pausePrompt) return;
-          const { chatId, messageId } = pausePrompt;
-          const targetMsg = messagesRef.current.find((m) => m.id === messageId);
-          setPausePrompt(null);
-          if (targetMsg?.action) {
-            await patchMessageActionState(userProfile.uid, chatId, messageId, {
-              ...targetMsg.action,
-              status: 'cancelled',
-              executionNote: 'Workflow cancelled after app update/UI pause prompt.',
-            });
-          }
-        }}
-      />
-
-      {activeSheet &&
-        activeSheet !== 'upgrade' &&
-        activeSheet !== 'app-control' &&
-        activeSheet !== 'call-shield' &&
-        activeSheet !== 'alarms' && (
+        {activeSheet === 'upgrade' ? (
+          <PricingModal
+            isOpen
+            displayMode="screen"
+            user={userProfile}
+            paymentSettings={paymentSettings}
+            pricingSettings={pricingSettings}
+            quotaSettings={quotaSettings}
+            subscriptionSnapshot={alignedSubscriptionSnapshot}
+            subscriptionHistory={subscriptionHistory}
+            userPaymentRequests={userPaymentRequests}
+            onRefreshSubscription={refreshSubscriptionStatus}
+            onPlanUpdated={handlePlanUpdated}
+            onClose={() => setActiveSheet(null)}
+          />
+        ) : activeSheet === 'app-control' ? (
+          <AppControlCenterModal
+            isOpen
+            displayMode="screen"
+            onClose={() => {
+              setActiveSheet(null);
+              setAppControlQuery('');
+              setHighlightedApp(null);
+            }}
+            settings={currentSettings}
+            masterAppSwitches={appMasterSwitches.apps}
+            initialSearchQuery={appControlQuery}
+            highlightedApp={highlightedApp}
+            onUpdateSettings={async (next) => {
+              await updateAgentSettingsInCloud(userProfile.uid, next);
+            }}
+            onTriggerSampleCommand={(cmd) => {
+              void handleSendMessage(cmd);
+            }}
+          />
+        ) : activeSheet === 'call-shield' ? (
+          <CallSecretaryModal
+            isOpen
+            displayMode="screen"
+            onClose={() => setActiveSheet(null)}
+            ownerName={userProfile.name}
+            voiceLanguage={userProfile.voiceLanguage}
+            callSecretaryEnabled={userProfile.callSecretaryEnabled}
+            onToggleCallSecretary={async (enabled) => {
+              await updateAgentSettingsInCloud(userProfile.uid, {
+                ...currentSettings,
+                callSecretaryEnabled: enabled,
+              });
+            }}
+            callLogs={callLogs}
+            onSaveScreenedCall={async (entry) => {
+              await addCallLog(userProfile.uid, entry);
+            }}
+            onDeleteCallLog={async (id) => {
+              await deleteCallLog(userProfile.uid, id);
+            }}
+            onReportScamCall={async (report) => {
+              await logScamReport({
+                uid: userProfile.uid,
+                userEmail: userProfile.email || '',
+                ...report,
+              });
+            }}
+          />
+        ) : activeSheet === 'alarms' ? (
+          <VoiceAlarmsModal
+            isOpen
+            displayMode="screen"
+            onClose={() => setActiveSheet(null)}
+            voiceLanguage={userProfile.voiceLanguage}
+            alarms={alarms}
+            onAddAlarm={async (alarm) => {
+              const alarmId = await addVoiceAlarm(userProfile.uid, alarm);
+              scheduleNativeAndroidAlarm({
+                id: alarmId,
+                uid: userProfile.uid,
+                ...alarm,
+                enabled: true,
+                createdAt: Date.now(),
+                updatedAt: Date.now(),
+              });
+            }}
+            onToggleAlarm={async (id, enabled) => {
+              await toggleVoiceAlarm(userProfile.uid, id, enabled);
+            }}
+            onDeleteAlarm={async (id) => {
+              await deleteVoiceAlarm(userProfile.uid, id);
+            }}
+          />
+        ) : activeSheet ? (
           <DrawerFeatureSheet
+            displayMode="screen"
             activeSheet={activeSheet}
             focusSection={sheetFocusSection}
             initialMediaQuery={mediaVaultQuery}
@@ -2598,7 +2854,311 @@ export default function App() {
               handleSendMessage(cmd);
             }}
           />
+        ) : activeNavTab === 'search' ? (
+          <SearchChatsView
+            chats={chats}
+            activeChatId={activeChatId}
+            onSelectChat={handleSelectChat}
+            onRenameChat={handleRenameChat}
+            onDeleteChat={handleDeleteChat}
+            onNewChat={handleNewChat}
+            onBack={() => setActiveNavTab('chat')}
+          />
+        ) : activeNavTab === 'automation' ? (
+          <AppControlCenterModal
+            isOpen
+            displayMode="screen"
+            onClose={() => {
+              setActiveNavTab('chat');
+              setAppControlQuery('');
+              setHighlightedApp(null);
+            }}
+            settings={currentSettings}
+            masterAppSwitches={appMasterSwitches.apps}
+            initialSearchQuery={appControlQuery}
+            highlightedApp={highlightedApp}
+            onUpdateSettings={async (next) => {
+              await updateAgentSettingsInCloud(userProfile.uid, next);
+            }}
+            onTriggerSampleCommand={(cmd) => {
+              void handleSendMessage(cmd);
+            }}
+          />
+        ) : activeNavTab === 'profile' ? (
+          <ProfileView
+            user={userProfile}
+            quotaSettings={quotaSettings}
+            subscriptionSnapshot={alignedSubscriptionSnapshot}
+            walletCreditsRemaining={walletCreditsRemaining}
+            activeAppCount={activeAppCount}
+            totalAppCount={UNIVERSAL_APP_REGISTRY.length}
+            onRefreshSubscription={refreshSubscriptionStatus}
+            onOpenSheet={setActiveSheet}
+            onSwitchAccount={handleSwitchAccount}
+            onSignOut={handleSignOut}
+            onBack={() => setActiveNavTab('chat')}
+          />
+        ) : activeNavTab === 'more' ? (
+          <MoreHubView
+            theme={theme}
+            onSetTheme={setTheme}
+            currentPlan={userProfile.activePlan}
+            chatsCount={chats.length}
+            activeAppCount={activeAppCount}
+            totalAppCount={UNIVERSAL_APP_REGISTRY.length}
+            mediaCount={mediaItems.length}
+            codeCount={codeSnippets.length}
+            hisabCount={hisabEntries.length}
+            notesCount={notes.length}
+            callLogsCount={callLogs.length}
+            undismissedScamCount={flaggedCalls.length}
+            activeAlarmsCount={alarms.filter((a) => a.enabled).length}
+            featureKillSwitch={featureKillSwitch}
+            onOpenSearchChats={() => setActiveNavTab('search')}
+            onOpenSheet={setActiveSheet}
+            onBack={() => setActiveNavTab('chat')}
+          />
+        ) : (
+          <ChatCanvas
+            activeChatId={currentScopeKey}
+            messages={messages}
+            isThinking={isThinking}
+            processingSteps={processingSteps}
+            streamingReply={streamingReply}
+            composerMode={composerMode}
+            onChangeComposerMode={setComposerMode}
+            voiceLanguage={userProfile.voiceLanguage}
+            preferredVoice={userProfile.preferredVoice || DEFAULT_VOICE_ID}
+            userName={userProfile.name}
+            currentPlan={userProfile.activePlan}
+            quotaRemainingLabel={quotaRemainingLabel}
+            featureKillSwitch={featureKillSwitch}
+            quotaError={quotaError}
+            onDismissQuotaError={() => setQuotaError(null)}
+            onOpenUpgrade={() => setActiveSheet('upgrade')}
+            onOpenAppControl={() => setActiveSheet('app-control')}
+            onOpenHisabNotes={() => setActiveSheet('hisab-notes')}
+            onOpenCallShield={() => setActiveSheet('call-shield')}
+            onOpenVoiceAlarms={() => setActiveSheet('alarms')}
+            onOpenLiveVoice={() => {
+              if (featureKillSwitch.liveVoiceMode !== false) {
+                setIsLiveVoiceOpen(true);
+              }
+            }}
+            onSendMessage={handleSendMessage}
+            onStopGenerating={() => handleStopGenerating(currentScopeKey)}
+            onOpenShieldForAction={(action, messageId) => {
+              setPendingShield({
+                chatId: activeChatId || 'ephemeral',
+                messageId,
+                action,
+              });
+            }}
+            onOpenCheckoutForAction={(action, messageId) => {
+              setPendingCheckout({
+                chatId: activeChatId || 'ephemeral',
+                messageId,
+                action,
+              });
+            }}
+          />
         )}
+
+        <BottomNav
+          activeTab={derivedBottomTab}
+          onSelectTab={(tab) => {
+            setActiveSheet(null);
+            setSheetFocusSection(null);
+            setAppControlQuery('');
+            setHighlightedApp(null);
+            setMediaVaultQuery('');
+            setActiveNavTab(tab);
+          }}
+          alertBadgeCount={flaggedCalls.length}
+        />
+      </div>
+
+      <LiveVoiceOverlay
+        isOpen={isLiveVoiceOpen && featureKillSwitch.liveVoiceMode !== false}
+        onClose={() => setIsLiveVoiceOpen(false)}
+        messages={messages}
+        isThinking={isThinking}
+        processingSteps={processingSteps}
+        streamingReplyText={streamingReply?.text}
+        voiceLanguage={userProfile.voiceLanguage}
+        preferredVoice={userProfile.preferredVoice || DEFAULT_VOICE_ID}
+        continuousBackgroundVoice={continuousVoiceHud}
+        onToggleContinuousBackgroundVoice={(next) => {
+          setContinuousVoiceHud(next);
+          if (next) {
+            requestNativeAudioPermission();
+            void syncNativeAgentSession(userProfile.voiceLanguage);
+            showFloatingHud('AI Memory Pass', 'Continuous Voice Bridge active');
+          } else {
+            hideFloatingHud();
+          }
+        }}
+        onSendMessage={handleSendMessage}
+        onOpenVoiceSettings={() => {
+          setSheetFocusSection('voice');
+          setActiveSheet('agent-settings');
+        }}
+      />
+
+      <AnnouncementPopupModal
+        banner={popupBanner}
+        userPlan={userProfile.activePlan}
+      />
+
+      <SecurityShieldModal
+        action={pendingShield?.action ?? null}
+        onApprove={handleApproveShield}
+        onCancel={handleCancelShield}
+      />
+
+      <CheckoutStopModal
+        action={pendingCheckout?.action ?? null}
+        onProceedToPayment={async () => {
+          if (!pendingCheckout) return;
+          const { chatId, messageId, action } = pendingCheckout;
+          setPendingCheckout(null);
+          try {
+            await executeAndroidOSAction(action, {
+              launch_app: true,
+              accessibility_input: false,
+              auto_submit: false,
+              clipboard_handoff: true,
+            });
+            await patchMessageActionState(userProfile.uid, chatId, messageId, {
+              ...action,
+              status: 'executed',
+              liveStepIndex: action.steps.length,
+              executionNote: `Confirmed by user: handed off cleanly to ${action.app} payment screen.`,
+            });
+            await appendChatMessage(userProfile.uid, chatId, {
+              role: 'assistant',
+              content: `Approved! ${action.app} payment/booking screen open kar di gayi hai.`,
+            });
+          } catch (err) {
+            console.warn('[CheckoutStopModal] proceed failed:', err);
+          }
+        }}
+        onHandleMyself={async () => {
+          if (!pendingCheckout) return;
+          const { chatId, messageId, action } = pendingCheckout;
+          setPendingCheckout(null);
+          try {
+            await patchMessageActionState(userProfile.uid, chatId, messageId, {
+              ...action,
+              status: 'executed',
+              liveStepIndex: action.steps.length,
+              executionNote: `Handed over to user to complete payment manually inside ${action.app}.`,
+            });
+            await appendChatMessage(userProfile.uid, chatId, {
+              role: 'assistant',
+              content: `Thik hai sir, ${action.app} ka order aapke liye ready hai. Aap khud payment complete kar sakte hain.`,
+            });
+          } catch (err) {
+            console.warn('[CheckoutStopModal] manual handoff failed:', err);
+          }
+        }}
+        onCancelOrder={async () => {
+          if (!pendingCheckout) return;
+          const { chatId, messageId, action } = pendingCheckout;
+          setPendingCheckout(null);
+          try {
+            await patchMessageActionState(userProfile.uid, chatId, messageId, {
+              ...action,
+              status: 'cancelled',
+              executionNote: `Cancelled before payment by user.`,
+            });
+            await appendChatMessage(userProfile.uid, chatId, {
+              role: 'assistant',
+              content: `${action.app} order payment se pehle safely cancel kar diya gaya hai.`,
+            });
+          } catch (err) {
+            console.warn('[CheckoutStopModal] cancel failed:', err);
+          }
+        }}
+      />
+
+      <RingingAlarmOverlay
+        alarm={ringingAlarm}
+        onDismiss={() => setRingingAlarm(null)}
+        onSnooze={async () => {
+          if (!ringingAlarm) return;
+          const activeAlarm = ringingAlarm;
+          setRingingAlarm(null);
+          try {
+            const snoozed = new Date(Date.now() + 5 * 60 * 1000);
+            const hhmm = `${String(snoozed.getHours()).padStart(2, '0')}:${String(
+              snoozed.getMinutes()
+            ).padStart(2, '0')}`;
+            const alarmId = await addVoiceAlarm(userProfile.uid, {
+              title: `${activeAlarm.title} (Snoozed)`,
+              spokenMessage: activeAlarm.spokenMessage,
+              timeHHMM: hhmm,
+              repeatDaily: false,
+            });
+            scheduleNativeAndroidAlarm({
+              id: alarmId,
+              uid: userProfile.uid,
+              title: `${activeAlarm.title} (Snoozed)`,
+              spokenMessage: activeAlarm.spokenMessage,
+              timeHHMM: hhmm,
+              repeatDaily: false,
+              enabled: true,
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+            });
+          } catch (err) {
+            console.warn('[RingingAlarmOverlay] snooze failed:', err);
+          }
+        }}
+      />
+
+      <AgentPauseModal
+        pausePrompt={pausePrompt}
+        onUpdateApp={() => {
+          if (!pausePrompt) return;
+          openPlayStoreForApp(pausePrompt.packageName);
+          setPausePrompt(null);
+        }}
+        onHandleMyself={() => {
+          if (!pausePrompt) return;
+          const { chatId, messageId } = pausePrompt;
+          const targetMsg = messagesRef.current.find((m) => m.id === messageId);
+          setPausePrompt(null);
+          if (targetMsg?.action) {
+            void runApprovedAction(
+              userProfile.uid,
+              chatId,
+              messageId,
+              targetMsg.action,
+              {
+                launch_app: true,
+                accessibility_input: true,
+                auto_submit: true,
+                clipboard_handoff: true,
+                deliver_result: Boolean(targetMsg.action.deliverResultInApp),
+              }
+            );
+          }
+        }}
+        onCancel={async () => {
+          if (!pausePrompt) return;
+          const { chatId, messageId } = pausePrompt;
+          const targetMsg = messagesRef.current.find((m) => m.id === messageId);
+          setPausePrompt(null);
+          if (targetMsg?.action) {
+            await patchMessageActionState(userProfile.uid, chatId, messageId, {
+              ...targetMsg.action,
+              status: 'cancelled',
+              executionNote: 'Workflow cancelled after app update/UI pause prompt.',
+            });
+          }
+        }}
+      />
     </div>
   );
 }

@@ -56,7 +56,12 @@ service cloud.firestore {
 
     function isAdmin() {
       return isPrimarySuperAdmin() ||
-        isDelegatedAdminInRoles(['super_admin', 'support_admin', 'finance_admin']);
+        isDelegatedAdminInRoles(['super_admin', 'admin', 'support_admin', 'finance_admin', 'readonly_admin']);
+    }
+
+    function isMutableAdmin() {
+      return isPrimarySuperAdmin() ||
+        isDelegatedAdminInRoles(['super_admin', 'admin', 'support_admin', 'finance_admin']);
     }
 
     function isFullSuperAdmin() {
@@ -66,12 +71,12 @@ service cloud.firestore {
 
     function isFinanceOrSuperAdmin() {
       return isPrimarySuperAdmin() ||
-        isDelegatedAdminInRoles(['super_admin', 'finance_admin']);
+        isDelegatedAdminInRoles(['super_admin', 'admin', 'finance_admin']);
     }
 
     function isSupportOrSuperAdmin() {
       return isPrimarySuperAdmin() ||
-        isDelegatedAdminInRoles(['super_admin', 'support_admin']);
+        isDelegatedAdminInRoles(['super_admin', 'admin', 'support_admin']);
     }
 
     function isValidEnabledApps(apps) {
@@ -105,6 +110,9 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'uid', 'name', 'email', 'phone', 'authProvider', 'activePlan', 'activeModel',
+          'subscriptionStatus', 'subscriptionStartedAt', 'subscriptionExpiresAt',
+          'billingCycleStart', 'billingCycleEnd', 'lastSubscriptionPlan',
+          'dailyUsageDate', 'dailyMessagesUsed', 'monthlyUsageKey', 'monthlyMessagesUsed',
           'voiceLanguage', 'preferredVoice', 'securityShieldAlwaysOn', 'callSecretaryEnabled', 'enabledApps',
           'isSuspended', 'suspendedReason',
           'totalPromptTokens', 'totalCompletionTokens', 'totalTokensUsed', 'dailyTokenDate', 'dailyTokensUsed', 'estimatedTokenCostInr',
@@ -119,6 +127,16 @@ service cloud.firestore {
         data.authProvider in ['google', 'phone', 'email'] &&
         data.activePlan in ['free', 'pro', 'ultra'] &&
         data.activeModel is string && data.activeModel.size() > 0 && data.activeModel.size() <= 64 &&
+        (!('subscriptionStatus' in data) || data.subscriptionStatus in ['free', 'active', 'expired', 'cancelled']) &&
+        (!('subscriptionStartedAt' in data) || (data.subscriptionStartedAt is number && data.subscriptionStartedAt >= 0)) &&
+        (!('subscriptionExpiresAt' in data) || (data.subscriptionExpiresAt is number && data.subscriptionExpiresAt >= 0)) &&
+        (!('billingCycleStart' in data) || (data.billingCycleStart is number && data.billingCycleStart >= 0)) &&
+        (!('billingCycleEnd' in data) || (data.billingCycleEnd is number && data.billingCycleEnd >= 0)) &&
+        (!('lastSubscriptionPlan' in data) || data.lastSubscriptionPlan in ['free', 'pro', 'ultra']) &&
+        (!('dailyUsageDate' in data) || (data.dailyUsageDate is string && data.dailyUsageDate.size() <= 20)) &&
+        (!('dailyMessagesUsed' in data) || (data.dailyMessagesUsed is number && data.dailyMessagesUsed >= 0 && data.dailyMessagesUsed <= 1000000)) &&
+        (!('monthlyUsageKey' in data) || (data.monthlyUsageKey is string && data.monthlyUsageKey.size() <= 40)) &&
+        (!('monthlyMessagesUsed' in data) || (data.monthlyMessagesUsed is number && data.monthlyMessagesUsed >= 0 && data.monthlyMessagesUsed <= 10000000)) &&
         data.voiceLanguage in ['en-IN', 'hi-IN', 'hinglish'] &&
         (!('preferredVoice' in data) || (data.preferredVoice is string && data.preferredVoice.size() > 0 && data.preferredVoice.size() <= 64)) &&
         data.securityShieldAlwaysOn is bool &&
@@ -136,6 +154,44 @@ service cloud.firestore {
         (!('walletTokenBonus' in data) || (data.walletTokenBonus is number && data.walletTokenBonus >= 0 && data.walletTokenBonus <= 100000000)) &&
         isValidEnabledApps(data.enabledApps) &&
         data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfileUpdate(data, prev, userId) {
+      let changed = data.diff(prev).affectedKeys();
+      return (!changed.hasAny(['uid']) || (data.uid == userId && isValidId(data.uid))) &&
+        (!changed.hasAny(['name']) || (data.name is string && data.name.size() > 0 && data.name.size() <= 120)) &&
+        (!changed.hasAny(['email']) || data.email == null || (data.email is string && data.email.size() <= 160)) &&
+        (!changed.hasAny(['phone']) || data.phone == null || (data.phone is string && data.phone.size() <= 32)) &&
+        (!changed.hasAny(['authProvider']) || data.authProvider in ['google', 'phone', 'email']) &&
+        (!changed.hasAny(['activePlan']) || data.activePlan in ['free', 'pro', 'ultra']) &&
+        (!changed.hasAny(['activeModel']) || (data.activeModel is string && data.activeModel.size() > 0 && data.activeModel.size() <= 64)) &&
+        (!changed.hasAny(['subscriptionStatus']) || data.subscriptionStatus in ['free', 'active', 'expired', 'cancelled']) &&
+        (!changed.hasAny(['subscriptionStartedAt']) || (data.subscriptionStartedAt is number && data.subscriptionStartedAt >= 0)) &&
+        (!changed.hasAny(['subscriptionExpiresAt']) || (data.subscriptionExpiresAt is number && data.subscriptionExpiresAt >= 0)) &&
+        (!changed.hasAny(['billingCycleStart']) || (data.billingCycleStart is number && data.billingCycleStart >= 0)) &&
+        (!changed.hasAny(['billingCycleEnd']) || (data.billingCycleEnd is number && data.billingCycleEnd >= 0)) &&
+        (!changed.hasAny(['lastSubscriptionPlan']) || data.lastSubscriptionPlan in ['free', 'pro', 'ultra']) &&
+        (!changed.hasAny(['dailyUsageDate']) || (data.dailyUsageDate is string && data.dailyUsageDate.size() <= 20)) &&
+        (!changed.hasAny(['dailyMessagesUsed']) || (data.dailyMessagesUsed is number && data.dailyMessagesUsed >= 0 && data.dailyMessagesUsed <= 1000000)) &&
+        (!changed.hasAny(['monthlyUsageKey']) || (data.monthlyUsageKey is string && data.monthlyUsageKey.size() <= 40)) &&
+        (!changed.hasAny(['monthlyMessagesUsed']) || (data.monthlyMessagesUsed is number && data.monthlyMessagesUsed >= 0 && data.monthlyMessagesUsed <= 10000000)) &&
+        (!changed.hasAny(['voiceLanguage']) || data.voiceLanguage in ['en-IN', 'hi-IN', 'hinglish']) &&
+        (!changed.hasAny(['preferredVoice']) || (data.preferredVoice is string && data.preferredVoice.size() > 0 && data.preferredVoice.size() <= 64)) &&
+        (!changed.hasAny(['securityShieldAlwaysOn']) || data.securityShieldAlwaysOn is bool) &&
+        (!changed.hasAny(['callSecretaryEnabled']) || data.callSecretaryEnabled is bool) &&
+        (!changed.hasAny(['enabledApps']) || isValidEnabledApps(data.enabledApps)) &&
+        (!changed.hasAny(['isSuspended']) || data.isSuspended is bool) &&
+        (!changed.hasAny(['suspendedReason']) || (data.suspendedReason is string && data.suspendedReason.size() <= 300)) &&
+        (!changed.hasAny(['totalPromptTokens']) || (data.totalPromptTokens is number && data.totalPromptTokens >= 0)) &&
+        (!changed.hasAny(['totalCompletionTokens']) || (data.totalCompletionTokens is number && data.totalCompletionTokens >= 0)) &&
+        (!changed.hasAny(['totalTokensUsed']) || (data.totalTokensUsed is number && data.totalTokensUsed >= 0)) &&
+        (!changed.hasAny(['dailyTokenDate']) || (data.dailyTokenDate is string && data.dailyTokenDate.size() <= 20)) &&
+        (!changed.hasAny(['dailyTokensUsed']) || (data.dailyTokensUsed is number && data.dailyTokensUsed >= 0)) &&
+        (!changed.hasAny(['estimatedTokenCostInr']) || (data.estimatedTokenCostInr is number && data.estimatedTokenCostInr >= 0)) &&
+        (!changed.hasAny(['walletMessageCredits']) || (data.walletMessageCredits is number && data.walletMessageCredits >= 0 && data.walletMessageCredits <= 1000000)) &&
+        (!changed.hasAny(['walletMessagesConsumed']) || (data.walletMessagesConsumed is number && data.walletMessagesConsumed >= 0 && data.walletMessagesConsumed <= 1000000)) &&
+        (!changed.hasAny(['walletTokenBonus']) || (data.walletTokenBonus is number && data.walletTokenBonus >= 0 && data.walletTokenBonus <= 100000000)) &&
         data.updatedAt is timestamp;
     }
 
@@ -226,6 +282,23 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidSubscriptionHistoryEvent(data, userId) {
+      return data.keys().hasAll(['uid', 'plan', 'action', 'amountInr', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'plan', 'previousPlan', 'action', 'amountInr', 'paymentRef', 'utrNumber', 'note', 'actorEmail', 'expiresAt', 'createdAt']) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.plan in ['free', 'pro', 'ultra'] &&
+        (!('previousPlan' in data) || data.previousPlan in ['free', 'pro', 'ultra']) &&
+        data.action in ['activated', 'renewed', 'upgraded', 'downgraded', 'expired_to_free', 'payment_submitted', 'payment_rejected'] &&
+        data.amountInr is number && data.amountInr >= 0 && data.amountInr <= 100000 &&
+        (!('paymentRef' in data) || (data.paymentRef is string && data.paymentRef.size() <= 128)) &&
+        (!('utrNumber' in data) || (data.utrNumber is string && data.utrNumber.size() <= 64)) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
+        (!('actorEmail' in data) || (data.actorEmail is string && data.actorEmail.size() <= 160)) &&
+        (!('expiresAt' in data) || (data.expiresAt is number && data.expiresAt >= 0)) &&
+        data.createdAt is timestamp;
+    }
+
     function isValidCallLog(data, userId) {
       return data.keys().hasAll([
           'uid', 'callerNumber', 'callerLabel', 'riskLevel', 'fraudIndicators',
@@ -279,8 +352,8 @@ service cloud.firestore {
         ]) &&
         data.upiVpa is string && data.upiVpa.size() > 2 && data.upiVpa.size() <= 120 &&
         data.merchantName is string && data.merchantName.size() > 0 && data.merchantName.size() <= 120 &&
-        data.proPriceInr is number && data.proPriceInr >= 1 && data.proPriceInr <= 100000 &&
-        data.ultraPriceInr is number && data.ultraPriceInr >= 1 && data.ultraPriceInr <= 100000 &&
+        data.proPriceInr == 399 &&
+        data.ultraPriceInr == 599 &&
         data.paymentsEnabled is bool &&
         data.qrMode in ['dynamic', 'custom'] &&
         (!('customQrUrl' in data) || (data.customQrUrl is string && data.customQrUrl.size() <= 2000)) &&
@@ -320,8 +393,8 @@ service cloud.firestore {
     function isValidPricingSettings(data) {
       return data.keys().hasAll(['proPriceInr', 'ultraPriceInr', 'updatedBy', 'updatedAt']) &&
         data.keys().hasOnly(['proPriceInr', 'ultraPriceInr', 'proSubtitle', 'ultraSubtitle', 'updatedBy', 'updatedAt']) &&
-        data.proPriceInr is number && data.proPriceInr >= 1 && data.proPriceInr <= 100000 &&
-        data.ultraPriceInr is number && data.ultraPriceInr >= 1 && data.ultraPriceInr <= 100000 &&
+        data.proPriceInr == 399 &&
+        data.ultraPriceInr == 599 &&
         (!('proSubtitle' in data) || (data.proSubtitle is string && data.proSubtitle.size() <= 160)) &&
         (!('ultraSubtitle' in data) || (data.ultraSubtitle is string && data.ultraSubtitle.size() <= 160)) &&
         data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 160 &&
@@ -330,12 +403,20 @@ service cloud.firestore {
 
     function isValidQuotaSettings(data) {
       return data.keys().hasAll(['enforced', 'limitScope', 'freeLimit', 'proLimit', 'ultraLimit', 'updatedBy', 'updatedAt']) &&
-        data.keys().hasOnly(['enforced', 'limitScope', 'freeLimit', 'proLimit', 'ultraLimit', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'enforced', 'limitScope', 'freeLimit', 'proLimit', 'ultraLimit',
+          'freeDailyLimit', 'freeMonthlyLimit', 'proMonthlyLimit', 'ultraMonthlyLimit',
+          'updatedBy', 'updatedAt'
+        ]) &&
         data.enforced is bool &&
-        data.limitScope in ['daily', 'hourly', 'session'] &&
+        data.limitScope in ['daily', 'monthly', 'hourly', 'session'] &&
         data.freeLimit is number && data.freeLimit >= 1 && data.freeLimit <= 10000 &&
         data.proLimit is number && data.proLimit >= 1 && data.proLimit <= 10000 &&
         data.ultraLimit is number && data.ultraLimit >= 1 && data.ultraLimit <= 10000 &&
+        (!('freeDailyLimit' in data) || (data.freeDailyLimit is number && data.freeDailyLimit >= 1 && data.freeDailyLimit <= 10000)) &&
+        (!('freeMonthlyLimit' in data) || (data.freeMonthlyLimit is number && data.freeMonthlyLimit >= 1 && data.freeMonthlyLimit <= 10000)) &&
+        (!('proMonthlyLimit' in data) || (data.proMonthlyLimit is number && data.proMonthlyLimit >= 1 && data.proMonthlyLimit <= 10000)) &&
+        (!('ultraMonthlyLimit' in data) || (data.ultraMonthlyLimit is number && data.ultraMonthlyLimit >= 1 && data.ultraMonthlyLimit <= 10000)) &&
         data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 160 &&
         data.updatedAt is timestamp;
     }
@@ -350,11 +431,14 @@ service cloud.firestore {
 
     function isValidBroadcastAlert(data) {
       return data.keys().hasAll(['active', 'title', 'message', 'severity', 'updatedBy', 'updatedAt']) &&
-        data.keys().hasOnly(['active', 'title', 'message', 'severity', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['active', 'title', 'message', 'severity', 'audience', 'startDate', 'endDate', 'updatedBy', 'updatedAt']) &&
         data.active is bool &&
         data.title is string && data.title.size() <= 120 &&
         data.message is string && data.message.size() <= 500 &&
         data.severity in ['info', 'warning', 'promo'] &&
+        (!('audience' in data) || data.audience in ['all', 'free', 'paid', 'pro', 'ultra']) &&
+        (!('startDate' in data) || (data.startDate is string && data.startDate.size() <= 20)) &&
+        (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 20)) &&
         data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 160 &&
         data.updatedAt is timestamp;
     }
@@ -366,7 +450,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'liveVoiceMode', 'appAutomation58', 'callSecretary', 'voiceAlarms',
-          'codeVault', 'mediaVault', 'autoHisab', 'updatedBy', 'updatedAt'
+          'codeVault', 'mediaVault', 'autoHisab', 'lastActionReason', 'updatedBy', 'updatedAt'
         ]) &&
         data.liveVoiceMode is bool &&
         data.appAutomation58 is bool &&
@@ -375,6 +459,7 @@ service cloud.firestore {
         data.codeVault is bool &&
         data.mediaVault is bool &&
         data.autoHisab is bool &&
+        (!('lastActionReason' in data) || (data.lastActionReason is string && data.lastActionReason.size() <= 300)) &&
         data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 160 &&
         data.updatedAt is timestamp;
     }
@@ -395,18 +480,25 @@ service cloud.firestore {
 
     function isValidAiBehaviorSettings(data) {
       return data.keys().hasAll(['tonePreset', 'systemPromptOverride', 'responseLength', 'enforceLanguage', 'updatedBy', 'updatedAt']) &&
-        data.keys().hasOnly(['tonePreset', 'systemPromptOverride', 'responseLength', 'enforceLanguage', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'tonePreset', 'systemPromptOverride', 'responseLength', 'enforceLanguage',
+          'hindiVoiceEnabled', 'statusAnnouncementsEnabled', 'customErrorMessage',
+          'updatedBy', 'updatedAt'
+        ]) &&
         data.tonePreset in ['balanced', 'hinglish_friendly', 'executive_concise', 'technical_expert', 'formal_polite'] &&
         data.systemPromptOverride is string && data.systemPromptOverride.size() <= 2000 &&
         data.responseLength in ['concise', 'balanced', 'detailed'] &&
         data.enforceLanguage in ['auto', 'en-IN', 'hi-IN', 'hinglish'] &&
+        (!('hindiVoiceEnabled' in data) || data.hindiVoiceEnabled is bool) &&
+        (!('statusAnnouncementsEnabled' in data) || data.statusAnnouncementsEnabled is bool) &&
+        (!('customErrorMessage' in data) || (data.customErrorMessage is string && data.customErrorMessage.size() <= 400)) &&
         data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 160 &&
         data.updatedAt is timestamp;
     }
 
     function isValidPopupBanner(data) {
       return data.keys().hasAll(['active', 'title', 'message', 'updatedBy', 'updatedAt']) &&
-        data.keys().hasOnly(['active', 'title', 'message', 'imageUrl', 'imageStoragePath', 'ctaLabel', 'ctaUrl', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['active', 'title', 'message', 'imageUrl', 'imageStoragePath', 'ctaLabel', 'ctaUrl', 'audience', 'startDate', 'endDate', 'updatedBy', 'updatedAt']) &&
         data.active is bool &&
         data.title is string && data.title.size() <= 140 &&
         data.message is string && data.message.size() <= 600 &&
@@ -414,17 +506,22 @@ service cloud.firestore {
         (!('imageStoragePath' in data) || (data.imageStoragePath is string && data.imageStoragePath.size() <= 500)) &&
         (!('ctaLabel' in data) || (data.ctaLabel is string && data.ctaLabel.size() <= 60)) &&
         (!('ctaUrl' in data) || (data.ctaUrl is string && data.ctaUrl.size() <= 500)) &&
+        (!('audience' in data) || data.audience in ['all', 'free', 'paid', 'pro', 'ultra']) &&
+        (!('startDate' in data) || (data.startDate is string && data.startDate.size() <= 20)) &&
+        (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 20)) &&
         data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 160 &&
         data.updatedAt is timestamp;
     }
 
     function isValidPromoCode(data) {
       return data.keys().hasAll(['code', 'discountPercent', 'applicablePlans', 'validUntil', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['code', 'discountPercent', 'applicablePlans', 'validUntil', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'discountPercent', 'applicablePlans', 'validUntil', 'maxRedemptions', 'redemptionsCount', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
         data.code is string && data.code.size() >= 2 && data.code.size() <= 32 && data.code.matches('^[A-Z0-9_\\-]+$') &&
         data.discountPercent is number && data.discountPercent >= 1 && data.discountPercent <= 95 &&
         data.applicablePlans in ['all', 'pro', 'ultra'] &&
         data.validUntil is string && data.validUntil.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        (!('maxRedemptions' in data) || (data.maxRedemptions is number && data.maxRedemptions >= 1 && data.maxRedemptions <= 1000000)) &&
+        (!('redemptionsCount' in data) || (data.redemptionsCount is number && data.redemptionsCount >= 0 && data.redemptionsCount <= 1000000)) &&
         data.active is bool &&
         data.createdBy is string && data.createdBy.size() > 0 && data.createdBy.size() <= 160 &&
         data.createdAt is timestamp &&
@@ -434,7 +531,7 @@ service cloud.firestore {
     function isValidAdminAuditLog(data) {
       return data.keys().hasAll(['category', 'action', 'details', 'actorEmail', 'createdAt']) &&
         data.keys().hasOnly(['category', 'action', 'details', 'targetId', 'actorEmail', 'createdAt']) &&
-        data.category in ['pricing', 'payment', 'quota', 'user', 'broadcast', 'apps', 'promo', 'features', 'tone', 'wallet', 'roles', 'keys', 'popup', 'export', 'security'] &&
+        data.category in ['pricing', 'payment', 'quota', 'user', 'broadcast', 'apps', 'promo', 'features', 'tone', 'wallet', 'roles', 'keys', 'popup', 'export', 'security', 'sessions', 'health'] &&
         data.action is string && data.action.size() > 0 && data.action.size() <= 120 &&
         data.details is string && data.details.size() > 0 && data.details.size() <= 500 &&
         (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 160)) &&
@@ -444,7 +541,7 @@ service cloud.firestore {
 
     function isValidUserSession(data, userId) {
       return data.keys().hasAll(['uid', 'userName', 'deviceType', 'platform', 'ipAddress', 'currentAction', 'activePlan', 'lastActiveAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'userName', 'deviceType', 'platform', 'ipAddress', 'currentAction', 'activePlan', 'lastActiveAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'userName', 'deviceType', 'platform', 'ipAddress', 'currentAction', 'activePlan', 'startedAt', 'status', 'terminatedAt', 'terminatedBy', 'lastActiveAt']) &&
         data.uid == userId &&
         isValidId(data.uid) &&
         (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
@@ -454,6 +551,10 @@ service cloud.firestore {
         data.ipAddress is string && data.ipAddress.size() > 0 && data.ipAddress.size() <= 64 &&
         data.currentAction is string && data.currentAction.size() > 0 && data.currentAction.size() <= 160 &&
         data.activePlan in ['free', 'pro', 'ultra'] &&
+        (!('startedAt' in data) || (data.startedAt is number && data.startedAt >= 0)) &&
+        (!('status' in data) || data.status in ['active', 'idle', 'terminated']) &&
+        (!('terminatedAt' in data) || (data.terminatedAt is number && data.terminatedAt >= 0)) &&
+        (!('terminatedBy' in data) || (data.terminatedBy is string && data.terminatedBy.size() <= 160)) &&
         data.lastActiveAt is timestamp;
     }
 
@@ -488,7 +589,7 @@ service cloud.firestore {
       return data.keys().hasAll(['email', 'role', 'active', 'addedBy', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['email', 'role', 'label', 'active', 'addedBy', 'createdAt', 'updatedAt']) &&
         data.email is string && data.email.lower() == roleId &&
-        data.role in ['super_admin', 'support_admin', 'finance_admin'] &&
+        data.role in ['super_admin', 'admin', 'support_admin', 'finance_admin', 'readonly_admin'] &&
         (!('label' in data) || (data.label is string && data.label.size() <= 100)) &&
         data.active is bool &&
         data.addedBy is string && data.addedBy.size() > 0 && data.addedBy.size() <= 160 &&
@@ -511,8 +612,8 @@ service cloud.firestore {
     function isValidGeminiKeyVaultBackup(data) {
       return data.keys().hasAll(['encryptedPayload', 'slotCount', 'updatedBy', 'updatedAt']) &&
         data.keys().hasOnly(['encryptedPayload', 'slotCount', 'activeSlotId', 'updatedBy', 'updatedAt']) &&
-        data.encryptedPayload is string && data.encryptedPayload.size() >= 10 && data.encryptedPayload.size() <= 50000 &&
-        data.slotCount is number && data.slotCount >= 0 && data.slotCount <= 200 &&
+        data.encryptedPayload is string && data.encryptedPayload.size() >= 10 && data.encryptedPayload.size() <= 400000 &&
+        data.slotCount is number && data.slotCount >= 0 && data.slotCount <= 500 &&
         (!('activeSlotId' in data) || (data.activeSlotId is string && data.activeSlotId.size() <= 120)) &&
         data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 160 &&
         data.updatedAt is timestamp;
@@ -542,13 +643,13 @@ service cloud.firestore {
       allow delete: if isValidEmailDocId(roleId) && isPrimarySuperAdmin();
     }
 
-    // Founder-only encrypted Key Vault backup (stores AES-256-GCM ciphertext only, never raw keys)
+    // Founder-only encrypted Key Vault backups (stores AES-256-GCM ciphertext only, never raw keys)
     match /adminVault/{vaultId} {
-      allow get: if isValidId(vaultId) && vaultId == 'geminiKeys' && isPrimarySuperAdmin();
-      allow create: if isValidId(vaultId) && vaultId == 'geminiKeys' && isPrimarySuperAdmin() &&
+      allow get: if isValidId(vaultId) && vaultId in ['geminiKeys', 'clientVault'] && isPrimarySuperAdmin();
+      allow create: if isValidId(vaultId) && vaultId in ['geminiKeys', 'clientVault'] && isPrimarySuperAdmin() &&
         isValidGeminiKeyVaultBackup(incoming()) &&
         incoming().updatedAt == request.time;
-      allow update: if isValidId(vaultId) && vaultId == 'geminiKeys' && isPrimarySuperAdmin() &&
+      allow update: if isValidId(vaultId) && vaultId in ['geminiKeys', 'clientVault'] && isPrimarySuperAdmin() &&
         isValidGeminiKeyVaultBackup(incoming()) &&
         incoming().updatedAt == request.time;
     }
@@ -556,14 +657,16 @@ service cloud.firestore {
     function canWriteConfigDoc(configId) {
       return (configId == 'appKillSwitch' && isPrimarySuperAdmin()) ||
         (configId in ['paymentSettings', 'pricingSettings'] && isFinanceOrSuperAdmin()) ||
-        (configId in ['quotaSettings', 'appMasterSwitches', 'broadcastAlert', 'featureKillSwitch', 'aiBehaviorSettings', 'popupBanner'] && isAdmin());
+        (configId in ['quotaSettings', 'appMasterSwitches', 'broadcastAlert', 'featureKillSwitch', 'aiBehaviorSettings', 'popupBanner'] && isMutableAdmin());
     }
 
     // Global Admin-controlled configuration documents
     match /config/{configId} {
-      allow get: if isValidId(configId) &&
-        configId in ['paymentSettings', 'pricingSettings', 'quotaSettings', 'appMasterSwitches', 'broadcastAlert', 'featureKillSwitch', 'appKillSwitch', 'aiBehaviorSettings', 'popupBanner'] &&
-        (isVerifiedAccount() || isAdmin());
+      allow get: if isValidId(configId) && (
+        (configId in ['paymentSettings', 'pricingSettings', 'quotaSettings', 'appMasterSwitches', 'broadcastAlert', 'featureKillSwitch', 'appKillSwitch', 'popupBanner'] &&
+          (isVerifiedAccount() || isAdmin())) ||
+        (configId == 'aiBehaviorSettings' && isAdmin())
+      );
       allow create: if isValidId(configId) && canWriteConfigDoc(configId) &&
         isValidConfigPayload(configId, incoming()) &&
         incoming().updatedAt == request.time;
@@ -589,11 +692,11 @@ service cloud.firestore {
       allow delete: if isValidId(promoId) && isFinanceOrSuperAdmin();
     }
 
-    // Super Admin Audit Logs
+    // Super Admin Audit Logs (immutable append-only; read-only admin can read but not create)
     match /adminAuditLogs/{logId} {
       allow list: if isAdmin();
       allow get: if isValidId(logId) && isAdmin();
-      allow create: if isValidId(logId) && isAdmin() &&
+      allow create: if isValidId(logId) && isMutableAdmin() &&
         isValidAdminAuditLog(incoming()) &&
         incoming().createdAt == request.time;
     }
@@ -601,20 +704,41 @@ service cloud.firestore {
     // Live User Session & Device Inspector
     match /userSessions/{userId} {
       allow list: if isAdmin() || (isVerifiedAccount() && existing().uid == request.auth.uid);
-      allow get: if isValidId(userId) && (isOwner(userId) || isSupportOrSuperAdmin());
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow create: if isValidId(userId) && isOwner(userId) &&
         isValidUserSession(incoming(), userId) &&
+        (!('status' in incoming()) || incoming().status in ['active', 'idle']) &&
+        !('terminatedAt' in incoming()) &&
+        !('terminatedBy' in incoming()) &&
         incoming().lastActiveAt == request.time;
-      allow update: if isValidId(userId) && isOwner(userId) &&
+      allow update: if isValidId(userId) &&
         isValidUserSession(incoming(), userId) &&
         incoming().uid == existing().uid &&
-        incoming().lastActiveAt == request.time;
+        (
+          (
+            isOwner(userId) &&
+            incoming().lastActiveAt == request.time &&
+            (!('terminatedAt' in incoming()) || incoming().terminatedAt == existing().terminatedAt) &&
+            (!('terminatedBy' in incoming()) || incoming().terminatedBy == existing().terminatedBy) &&
+            (!('status' in incoming()) || incoming().status in ['active', 'idle']) &&
+            (!('status' in existing()) || existing().status != 'terminated' || (request.auth.token.auth_time * 1000) >= existing().terminatedAt)
+          ) ||
+          (
+            isSupportOrSuperAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'terminatedAt', 'terminatedBy']) &&
+            incoming().status == 'terminated' &&
+            incoming().terminatedAt is number &&
+            incoming().terminatedAt > 0 &&
+            incoming().terminatedBy is string &&
+            incoming().terminatedBy.size() > 0
+          )
+        );
     }
 
     // Automated Fraud & Scam Shield Logs
     match /scamReports/{reportId} {
       allow list: if isAdmin() || (isVerifiedAccount() && existing().uid == request.auth.uid);
-      allow get: if isValidId(reportId) && (isSupportOrSuperAdmin() || (isVerifiedAccount() && existing().uid == request.auth.uid));
+      allow get: if isValidId(reportId) && (isAdmin() || (isVerifiedAccount() && existing().uid == request.auth.uid));
       allow create: if isValidId(reportId) && isVerifiedAccount() &&
         isValidScamReport(incoming()) &&
         incoming().uid == request.auth.uid &&
@@ -625,7 +749,7 @@ service cloud.firestore {
     // Wallet Credit / Debit Transaction Ledger
     match /walletTransactions/{txId} {
       allow list: if isAdmin() || (isVerifiedAccount() && existing().targetUid == request.auth.uid);
-      allow get: if isValidId(txId) && (isFinanceOrSuperAdmin() || (isVerifiedAccount() && existing().targetUid == request.auth.uid));
+      allow get: if isValidId(txId) && (isAdmin() || (isVerifiedAccount() && existing().targetUid == request.auth.uid));
       allow create: if isValidId(txId) && isFinanceOrSuperAdmin() &&
         isValidWalletTransaction(incoming()) &&
         incoming().createdAt == request.time;
@@ -641,8 +765,9 @@ service cloud.firestore {
         incoming().status == 'pending' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if isValidId(requestId) && isAdmin() &&
+      allow update: if isValidId(requestId) && isFinanceOrSuperAdmin() &&
         isValidPaymentRequest(incoming()) &&
+        existing().status != 'approved' &&
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
@@ -657,6 +782,10 @@ service cloud.firestore {
       allow create: if isValidId(userId) && isOwner(userId) &&
         isValidUserProfile(incoming(), userId) &&
         incoming().activePlan == 'free' &&
+        (!('subscriptionStatus' in incoming()) || incoming().subscriptionStatus == 'free') &&
+        (!('subscriptionExpiresAt' in incoming()) || incoming().subscriptionExpiresAt == 0) &&
+        (!('dailyMessagesUsed' in incoming()) || incoming().dailyMessagesUsed == 0) &&
+        (!('monthlyMessagesUsed' in incoming()) || incoming().monthlyMessagesUsed == 0) &&
         (!('isSuspended' in incoming()) || incoming().isSuspended == false) &&
         (!('walletMessageCredits' in incoming()) || incoming().walletMessageCredits == 0) &&
         (!('walletMessagesConsumed' in incoming()) || incoming().walletMessagesConsumed == 0) &&
@@ -664,43 +793,110 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(userId) &&
-        isValidUserProfile(incoming(), userId) &&
-        incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt &&
+        isValidUserProfileUpdate(incoming(), existing(), userId) &&
+        (!('uid' in existing()) || incoming().uid == existing().uid) &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         (
-          (isAdmin() && (
-            incoming().diff(existing()).affectedKeys().hasOnly(['activePlan', 'activeModel', 'updatedAt']) ||
+          (isMutableAdmin() && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'activePlan', 'activeModel', 'subscriptionStatus',
+              'subscriptionStartedAt', 'subscriptionExpiresAt',
+              'billingCycleStart', 'billingCycleEnd', 'lastSubscriptionPlan',
+              'monthlyUsageKey', 'monthlyMessagesUsed', 'updatedAt'
+            ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['isSuspended', 'suspendedReason', 'updatedAt']) ||
             (isFinanceOrSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['walletMessageCredits', 'walletTokenBonus', 'updatedAt']))
           )) ||
           (isOwner(userId) && (
-            incoming().diff(existing()).affectedKeys().hasOnly(['voiceLanguage', 'preferredVoice', 'securityShieldAlwaysOn', 'callSecretaryEnabled', 'enabledApps', 'updatedAt']) ||
-            (incoming().activePlan == 'free' && incoming().diff(existing()).affectedKeys().hasOnly(['activePlan', 'activeModel', 'updatedAt'])) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'phone', 'updatedAt']) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['totalPromptTokens', 'totalCompletionTokens', 'totalTokensUsed', 'dailyTokenDate', 'dailyTokensUsed', 'estimatedTokenCostInr', 'updatedAt']) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['walletMessagesConsumed', 'updatedAt'])
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['voiceLanguage', 'preferredVoice', 'securityShieldAlwaysOn', 'callSecretaryEnabled', 'enabledApps', 'updatedAt']) &&
+              incoming().voiceLanguage in ['en-IN', 'hi-IN', 'hinglish'] &&
+              incoming().preferredVoice is string && incoming().preferredVoice.size() > 0 && incoming().preferredVoice.size() <= 64 &&
+              incoming().securityShieldAlwaysOn is bool &&
+              incoming().callSecretaryEnabled is bool &&
+              isValidEnabledApps(incoming().enabledApps)
+            ) ||
+            (
+              incoming().activePlan == 'free' &&
+              incoming().activeModel == 'gemini-3.1-flash-lite' &&
+              (!('subscriptionStatus' in incoming()) || incoming().subscriptionStatus in ['free', 'cancelled', 'expired']) &&
+              (!('subscriptionExpiresAt' in incoming()) || incoming().subscriptionExpiresAt == 0) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'activePlan', 'activeModel', 'subscriptionStatus',
+                'subscriptionExpiresAt', 'billingCycleStart', 'billingCycleEnd',
+                'lastSubscriptionPlan', 'updatedAt'
+              ])
+            ) ||
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'phone', 'updatedAt']) &&
+              incoming().name is string && incoming().name.size() > 0 && incoming().name.size() <= 120
+            ) ||
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['totalPromptTokens', 'totalCompletionTokens', 'totalTokensUsed', 'dailyTokenDate', 'dailyTokensUsed', 'estimatedTokenCostInr', 'updatedAt']) &&
+              incoming().dailyTokenDate is string && incoming().dailyTokenDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+              incoming().totalPromptTokens is number && incoming().totalPromptTokens >= 0 &&
+              incoming().totalCompletionTokens is number && incoming().totalCompletionTokens >= 0 &&
+              incoming().totalTokensUsed is number && incoming().totalTokensUsed >= 0 &&
+              incoming().dailyTokensUsed is number && incoming().dailyTokensUsed >= 0 &&
+              incoming().estimatedTokenCostInr is number && incoming().estimatedTokenCostInr >= 0 &&
+              (!('totalPromptTokens' in existing()) || !(existing().totalPromptTokens is number) || !(existing().totalPromptTokens >= 0) || incoming().totalPromptTokens >= existing().totalPromptTokens) &&
+              (!('totalCompletionTokens' in existing()) || !(existing().totalCompletionTokens is number) || !(existing().totalCompletionTokens >= 0) || incoming().totalCompletionTokens >= existing().totalCompletionTokens) &&
+              (!('totalTokensUsed' in existing()) || !(existing().totalTokensUsed is number) || !(existing().totalTokensUsed >= 0) || incoming().totalTokensUsed >= existing().totalTokensUsed) &&
+              (!('estimatedTokenCostInr' in existing()) || !(existing().estimatedTokenCostInr is number) || !(existing().estimatedTokenCostInr >= 0) || incoming().estimatedTokenCostInr >= existing().estimatedTokenCostInr)
+            ) ||
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['dailyUsageDate', 'dailyMessagesUsed', 'monthlyUsageKey', 'monthlyMessagesUsed', 'updatedAt']) &&
+              incoming().dailyUsageDate is string && incoming().dailyUsageDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+              incoming().monthlyUsageKey is string && incoming().monthlyUsageKey.matches('^(free_\\d{4}-\\d{2}|(pro|ultra)_(cycle_\\d+|\\d{4}-\\d{2}))$') &&
+              incoming().dailyMessagesUsed is number && incoming().dailyMessagesUsed >= 0 && incoming().dailyMessagesUsed <= 1000000 &&
+              incoming().monthlyMessagesUsed is number && incoming().monthlyMessagesUsed >= 0 && incoming().monthlyMessagesUsed <= 10000000 &&
+              (!('dailyMessagesUsed' in existing()) || !(existing().dailyMessagesUsed is number) || !('dailyUsageDate' in existing()) || !(existing().dailyUsageDate is string) || incoming().dailyUsageDate > existing().dailyUsageDate || (incoming().dailyUsageDate == existing().dailyUsageDate && incoming().dailyMessagesUsed >= existing().dailyMessagesUsed)) &&
+              (
+                !('monthlyUsageKey' in existing()) ||
+                !(existing().monthlyUsageKey is string) ||
+                ((!('activePlan' in existing()) || existing().activePlan == 'free') && incoming().monthlyUsageKey.matches('^free_\\d{4}-\\d{2}$') && (!existing().monthlyUsageKey.matches('^free_\\d{4}-\\d{2}$') || incoming().monthlyUsageKey >= existing().monthlyUsageKey)) ||
+                ('activePlan' in existing() && existing().activePlan != 'free' && incoming().monthlyUsageKey == existing().monthlyUsageKey)
+              ) &&
+              (
+                !('monthlyMessagesUsed' in existing()) ||
+                !(existing().monthlyMessagesUsed is number) ||
+                !('monthlyUsageKey' in existing()) ||
+                !(existing().monthlyUsageKey is string) ||
+                ((!('activePlan' in existing()) || existing().activePlan == 'free') && incoming().monthlyUsageKey != existing().monthlyUsageKey) ||
+                (incoming().monthlyUsageKey == existing().monthlyUsageKey && incoming().monthlyMessagesUsed >= existing().monthlyMessagesUsed)
+              )
+            ) ||
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['walletMessagesConsumed', 'updatedAt']) &&
+              'walletMessageCredits' in existing() &&
+              existing().walletMessageCredits is number &&
+              incoming().walletMessagesConsumed is number &&
+              incoming().walletMessagesConsumed >= 0 &&
+              incoming().walletMessagesConsumed <= existing().walletMessageCredits &&
+              (!('walletMessagesConsumed' in existing()) || !(existing().walletMessagesConsumed is number) || incoming().walletMessagesConsumed >= existing().walletMessagesConsumed)
+            )
           ))
         );
       allow delete: if isValidId(userId) && isOwner(userId);
 
       match /chats/{chatId} {
-        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
-        allow get: if isValidId(chatId) && isOwner(userId) && existing().uid == request.auth.uid;
-        allow create: if isValidId(chatId) && isOwner(userId) &&
+        allow list: if isValidId(userId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(chatId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(chatId) && isOwner(userId) &&
           isValidChatSession(incoming(), userId) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
-        allow update: if isValidId(chatId) && isOwner(userId) &&
+        allow update: if isValidId(userId) && isValidId(chatId) && isOwner(userId) &&
           isValidChatSession(incoming(), userId) &&
           incoming().uid == existing().uid &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']);
-        allow delete: if isValidId(chatId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow delete: if isValidId(userId) && isValidId(chatId) && isOwner(userId) && existing().uid == request.auth.uid;
 
         match /messages/{messageId} {
-          allow list: if isValidId(chatId) && isOwner(userId) && existing().uid == request.auth.uid;
+          allow list: if isValidId(userId) && isValidId(chatId) && isOwner(userId) && existing().uid == request.auth.uid;
           allow get: if isValidId(chatId) && isValidId(messageId) && isOwner(userId) && existing().uid == request.auth.uid &&
             get(/databases/$(database)/documents/users/$(userId)/chats/$(chatId)).data.uid == request.auth.uid;
           allow create: if isValidId(chatId) && isValidId(messageId) && isOwner(userId) &&
@@ -720,84 +916,103 @@ service cloud.firestore {
       }
 
       match /hisab/{entryId} {
-        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
-        allow get: if isValidId(entryId) && isOwner(userId) && existing().uid == request.auth.uid;
-        allow create: if isValidId(entryId) && isOwner(userId) &&
+        allow list: if isValidId(userId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(entryId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(entryId) && isOwner(userId) &&
           isValidHisabEntry(incoming(), userId) &&
           incoming().createdAt == request.time;
-        allow delete: if isValidId(entryId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow delete: if isValidId(userId) && isValidId(entryId) && isOwner(userId) && existing().uid == request.auth.uid;
       }
 
       match /notes/{noteId} {
-        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
-        allow get: if isValidId(noteId) && isOwner(userId) && existing().uid == request.auth.uid;
-        allow create: if isValidId(noteId) && isOwner(userId) &&
+        allow list: if isValidId(userId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(noteId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(noteId) && isOwner(userId) &&
           isValidNoteEntry(incoming(), userId) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
-        allow update: if isValidId(noteId) && isOwner(userId) &&
+        allow update: if isValidId(userId) && isValidId(noteId) && isOwner(userId) &&
           isValidNoteEntry(incoming(), userId) &&
           incoming().uid == existing().uid &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'updatedAt']);
-        allow delete: if isValidId(noteId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow delete: if isValidId(userId) && isValidId(noteId) && isOwner(userId) && existing().uid == request.auth.uid;
       }
 
       match /codeSnippets/{snippetId} {
-        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
-        allow get: if isValidId(snippetId) && isOwner(userId) && existing().uid == request.auth.uid;
-        allow create: if isValidId(snippetId) && isOwner(userId) &&
+        allow list: if isValidId(userId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(snippetId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(snippetId) && isOwner(userId) &&
           isValidCodeSnippet(incoming(), userId) &&
           incoming().createdAt == request.time;
-        allow delete: if isValidId(snippetId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow delete: if isValidId(userId) && isValidId(snippetId) && isOwner(userId) && existing().uid == request.auth.uid;
       }
 
       match /mediaItems/{mediaId} {
-        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
-        allow get: if isValidId(mediaId) && isOwner(userId) && existing().uid == request.auth.uid;
-        allow create: if isValidId(mediaId) && isOwner(userId) &&
+        allow list: if isValidId(userId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(mediaId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(mediaId) && isOwner(userId) &&
           isValidMediaItem(incoming(), userId) &&
           incoming().createdAt == request.time;
-        allow delete: if isValidId(mediaId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow delete: if isValidId(userId) && isValidId(mediaId) && isOwner(userId) && existing().uid == request.auth.uid;
       }
 
       match /payments/{paymentId} {
-        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
-        allow get: if isValidId(paymentId) && isOwner(userId) && existing().uid == request.auth.uid;
-        allow create: if isValidId(paymentId) && isOwner(userId) &&
+        allow list: if isAdmin() || (isValidId(userId) && isOwner(userId) && existing().uid == request.auth.uid);
+        allow get: if isValidId(userId) && isValidId(paymentId) && (isAdmin() || (isOwner(userId) && existing().uid == request.auth.uid));
+        allow create: if isValidId(userId) && isValidId(paymentId) &&
           isValidPaymentRecord(incoming(), userId) &&
-          incoming().createdAt == request.time;
+          incoming().createdAt == request.time &&
+          (
+            isFinanceOrSuperAdmin() ||
+            (isOwner(userId) && incoming().status == 'downgraded' && incoming().plan == 'free' && incoming().amountInr == 0)
+          );
+      }
+
+      match /subscriptionHistory/{eventId} {
+        allow list: if isAdmin() || (isValidId(userId) && isOwner(userId) && existing().uid == request.auth.uid);
+        allow get: if isValidId(userId) && isValidId(eventId) && (isAdmin() || (isOwner(userId) && existing().uid == request.auth.uid));
+        allow create: if isValidId(userId) && isValidId(eventId) &&
+          isValidSubscriptionHistoryEvent(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          (
+            isMutableAdmin() ||
+            (isOwner(userId) && (
+              (incoming().action in ['downgraded', 'expired_to_free'] && incoming().plan == 'free' && incoming().amountInr == 0) ||
+              incoming().action == 'payment_submitted'
+            ))
+          );
       }
 
       match /callLogs/{callId} {
-        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
-        allow get: if isValidId(callId) && isOwner(userId) && existing().uid == request.auth.uid;
-        allow create: if isValidId(callId) && isOwner(userId) &&
+        allow list: if isValidId(userId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(callId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(callId) && isOwner(userId) &&
           isValidCallLog(incoming(), userId) &&
           incoming().createdAt == request.time;
-        allow update: if isValidId(callId) && isOwner(userId) &&
+        allow update: if isValidId(userId) && isValidId(callId) && isOwner(userId) &&
           isValidCallLog(incoming(), userId) &&
           incoming().uid == existing().uid &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['dismissedAlert']);
-        allow delete: if isValidId(callId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow delete: if isValidId(userId) && isValidId(callId) && isOwner(userId) && existing().uid == request.auth.uid;
       }
 
       match /alarms/{alarmId} {
-        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
-        allow get: if isValidId(alarmId) && isOwner(userId) && existing().uid == request.auth.uid;
-        allow create: if isValidId(alarmId) && isOwner(userId) &&
+        allow list: if isValidId(userId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(alarmId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(alarmId) && isOwner(userId) &&
           isValidVoiceAlarm(incoming(), userId) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
-        allow update: if isValidId(alarmId) && isOwner(userId) &&
+        allow update: if isValidId(userId) && isValidId(alarmId) && isOwner(userId) &&
           isValidVoiceAlarm(incoming(), userId) &&
           incoming().uid == existing().uid &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'repeatDaily', 'timeHHMM', 'title', 'spokenMessage', 'lastTriggeredDate', 'updatedAt']);
-        allow delete: if isValidId(alarmId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow delete: if isValidId(userId) && isValidId(alarmId) && isOwner(userId) && existing().uid == request.auth.uid;
       }
     }
   }

@@ -79,7 +79,7 @@ export const SecurityShieldModal: React.FC<SecurityShieldModalProps> = ({
             role="dialog"
             aria-modal="true"
             aria-labelledby="security-shield-title"
-            className="relative z-10 w-full sm:max-w-lg max-h-[90dvh] flex flex-col bg-white dark:bg-[#13161B] border border-slate-200 dark:border-white/10 rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 shadow-2xl overflow-y-auto"
+            className="relative z-10 w-full sm:max-w-lg max-h-[90dvh] flex flex-col cosmic-card cosmic-card-glow rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 shadow-2xl overflow-y-auto"
           >
             <div className="w-10 h-1 bg-slate-300 dark:bg-white/15 rounded-full mx-auto mb-4 sm:hidden shrink-0" />
 
@@ -96,7 +96,7 @@ export const SecurityShieldModal: React.FC<SecurityShieldModalProps> = ({
                 </p>
                 <h2
                   id="security-shield-title"
-                  className="font-display text-lg font-semibold text-slate-900 dark:text-[#F4F5F7] mt-0.5"
+                  className="font-display text-lg font-semibold text-slate-900 dark:text-slate-100 mt-0.5"
                 >
                   Shall I proceed inside {action.app}?
                 </h2>
@@ -121,24 +121,24 @@ export const SecurityShieldModal: React.FC<SecurityShieldModalProps> = ({
               </div>
             )}
 
-            <div className="mt-4 rounded-xl bg-slate-50 dark:bg-[#0B0D10] border border-slate-200 dark:border-white/[0.08] p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-[#9CA3AF]">
+            <div className="mt-4 rounded-xl bg-slate-50 dark:bg-[#070b18] border border-slate-200 dark:border-blue-400/15 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                 <span>Target App</span>
-                <span className="font-medium text-slate-900 dark:text-[#F4F5F7] flex items-center gap-1">
+                <span className="font-medium text-slate-900 dark:text-slate-100 flex items-center gap-1">
                   {action.app}
-                  <ArrowUpRight className="w-3.5 h-3.5 text-slate-500 dark:text-[#9CA3AF]" />
+                  <ArrowUpRight className="w-3.5 h-3.5 text-cyan-500" />
                 </span>
               </div>
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-[#9CA3AF]">
+              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                 <span>Workflow</span>
-                <span className="font-medium text-slate-800 dark:text-[#E5E7EB]">
+                <span className="font-medium text-slate-800 dark:text-slate-200">
                   {action.actionType}
                 </span>
               </div>
-              <div className="pt-2 border-t border-slate-200 dark:border-white/[0.06]">
+              <div className="pt-2 border-t border-slate-200 dark:border-blue-400/10">
                 <label
                   htmlFor="shield-payload-editor"
-                  className="block text-xs text-slate-600 dark:text-[#9CA3AF] mb-1.5"
+                  className="block text-xs text-slate-600 dark:text-slate-400 mb-1.5"
                 >
                   Prompt / Payload to execute inside {action.app}
                 </label>
@@ -147,14 +147,14 @@ export const SecurityShieldModal: React.FC<SecurityShieldModalProps> = ({
                   rows={3}
                   value={payloadText}
                   onChange={(e) => setPayloadText(e.target.value)}
-                  className="w-full rounded-lg bg-white dark:bg-[#13161B] border border-slate-300 dark:border-white/10 px-3 py-2 text-sm text-slate-900 dark:text-[#F4F5F7] focus:outline-none focus:border-amber-500 dark:focus:border-amber-400/60 resize-none"
+                  className="w-full rounded-lg bg-white dark:bg-[#0b1124] border border-slate-300 dark:border-blue-400/20 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-cyan-500 resize-none"
                 />
               </div>
             </div>
 
             {/* Granular App Permissions Checklist */}
-            <div className="mt-3.5 rounded-xl bg-slate-50 dark:bg-[#0B0D10] border border-slate-200 dark:border-white/[0.08] p-3.5 space-y-2">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-[#D1D5DB]">
+            <div className="mt-3.5 rounded-xl bg-slate-50 dark:bg-[#070b18] border border-slate-200 dark:border-blue-400/15 p-3.5 space-y-2">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200">
                 <LockOpen className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                 <span>Grant Permissions for Autonomous Work</span>
               </div>
@@ -162,13 +162,13 @@ export const SecurityShieldModal: React.FC<SecurityShieldModalProps> = ({
                 {permissions.map((perm) => (
                   <label
                     key={perm.id}
-                    className="flex items-start justify-between gap-3 rounded-lg px-2.5 py-2 bg-white dark:bg-[#13161B] border border-slate-200 dark:border-white/[0.06] cursor-pointer"
+                    className="flex items-start justify-between gap-3 rounded-lg px-2.5 py-2 bg-white dark:bg-[#0b1124] border border-slate-200 dark:border-blue-400/15 cursor-pointer"
                   >
                     <div className="min-w-0">
-                      <p className="text-xs font-medium text-slate-900 dark:text-[#F4F5F7]">
+                      <p className="text-xs font-medium text-slate-900 dark:text-slate-100">
                         {perm.label}
                       </p>
-                      <p className="text-[11px] text-slate-500 dark:text-[#9CA3AF]">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
                         {perm.description}
                       </p>
                     </div>
@@ -184,16 +184,16 @@ export const SecurityShieldModal: React.FC<SecurityShieldModalProps> = ({
             </div>
 
             <div className="mt-3.5 space-y-1.5">
-              <p className="text-xs text-slate-500 dark:text-[#9CA3AF]">
+              <p className="text-xs text-slate-500 dark:text-slate-400">
                 Planned steps inside {action.app}:
               </p>
               <ol className="space-y-1">
                 {action.steps.map((step, idx) => (
                   <li
                     key={idx}
-                    className="text-xs text-slate-700 dark:text-[#D1D5DB] flex items-start gap-2"
+                    className="text-xs text-slate-700 dark:text-slate-300 flex items-start gap-2"
                   >
-                    <span className="font-mono text-slate-400 dark:text-[#6B7280] shrink-0">
+                    <span className="font-mono text-cyan-600 dark:text-cyan-400 shrink-0">
                       0{idx + 1}.
                     </span>
                     <span>{step}</span>
@@ -206,7 +206,7 @@ export const SecurityShieldModal: React.FC<SecurityShieldModalProps> = ({
               <button
                 type="button"
                 onClick={onCancel}
-                className="min-h-[46px] px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-[#1A1E25] border border-slate-200 dark:border-white/10 text-sm font-medium text-slate-800 dark:text-[#E5E7EB] hover:bg-slate-200 dark:hover:bg-[#222731] flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                className="min-h-[46px] px-4 py-2.5 rounded-xl cosmic-card text-sm font-medium text-slate-800 dark:text-slate-200 hover:border-cyan-400/50 flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
                 <span>Cancel</span>
@@ -214,7 +214,7 @@ export const SecurityShieldModal: React.FC<SecurityShieldModalProps> = ({
               <button
                 type="button"
                 onClick={handleConfirm}
-                className="min-h-[46px] px-4 py-2.5 rounded-xl bg-emerald-600 dark:bg-emerald-500 text-white dark:text-[#06120D] text-sm font-semibold hover:bg-emerald-500 dark:hover:bg-emerald-400 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                className="min-h-[46px] px-4 py-2.5 rounded-xl bg-emerald-600 dark:bg-emerald-500 text-white dark:text-[#06120D] text-sm font-semibold hover:bg-emerald-500 dark:hover:bg-emerald-400 flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm"
               >
                 <Check className="w-4 h-4 stroke-[2.5]" />
                 <span>Approve &amp; Run</span>

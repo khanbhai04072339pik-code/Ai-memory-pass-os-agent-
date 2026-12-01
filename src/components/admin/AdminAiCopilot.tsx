@@ -13,8 +13,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { apiUrl, getFirebaseAuthHeaders } from '../../lib/apiClient';
-import { auth } from '../../lib/firebase';
+import { safeFetchJsonWithFirebaseAuth } from '../../lib/apiClient';
 
 export interface CopilotProposedAction {
   id: string;
@@ -45,6 +44,7 @@ interface AdminAiCopilotProps {
   onClose: () => void;
   adminEmail: string;
   isFounder: boolean;
+  isReadOnly?: boolean;
   snapshot: Record<string, unknown>;
   onExecuteAction: (action: CopilotProposedAction) => Promise<string>;
 }
@@ -108,6 +108,7 @@ export const AdminAiCopilot: React.FC<AdminAiCopilotProps> = ({
   onClose,
   adminEmail,
   isFounder,
+  isReadOnly = false,
   snapshot,
   onExecuteAction,
 }) => {
@@ -187,27 +188,15 @@ export const AdminAiCopilot: React.FC<AdminAiCopilotProps> = ({
     setIsSending(true);
 
     try {
-      let headers = await getFirebaseAuthHeaders();
-      let res = await fetch(apiUrl('/api/admin/ai-command'), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          adminEmail,
-          command,
-          history: messages.slice(-6).map((m) => ({
-            role: m.role,
-            content: m.content,
-          })),
-          snapshot,
-        }),
-      });
-
-      if ((res.status === 401 || res.status === 403) && auth.currentUser) {
-        await auth.currentUser.getIdToken(true);
-        headers = await getFirebaseAuthHeaders();
-        res = await fetch(apiUrl('/api/admin/ai-command'), {
+      const parsed = await safeFetchJsonWithFirebaseAuth<{
+        error?: string;
+        replyText?: string;
+        modelUsed?: string;
+        proposedActions?: CopilotProposedAction[];
+      }>(
+        '/api/admin/ai-command',
+        {
           method: 'POST',
-          headers,
           body: JSON.stringify({
             adminEmail,
             command,
@@ -217,13 +206,13 @@ export const AdminAiCopilot: React.FC<AdminAiCopilotProps> = ({
             })),
             snapshot,
           }),
-        });
+        },
+        '/api/admin/ai-command'
+      );
+      if (!parsed.ok || !parsed.data) {
+        throw new Error(parsed.errorMessage || 'Admin AI Copilot request failed.');
       }
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Admin AI Copilot request failed.');
-      }
+      const data = parsed.data;
 
       const proposed = Array.isArray(data.proposedActions)
         ? (data.proposedActions as CopilotProposedAction[])
@@ -341,7 +330,12 @@ export const AdminAiCopilot: React.FC<AdminAiCopilotProps> = ({
                 Admin AI Command Copilot
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                {isFounder ? 'Founder Full Control' : 'Delegated Admin Mode'} · Live IST Analytics
+                {isFounder
+                  ? 'Founder Full Control'
+                  : isReadOnly
+                    ? 'Read-Only Admin Mode'
+                    : 'Delegated Admin Mode'}{' '}
+                · Live IST Analytics
               </p>
             </div>
           </div>
@@ -440,7 +434,7 @@ export const AdminAiCopilot: React.FC<AdminAiCopilotProps> = ({
                         </div>
                       </div>
 
-                      {msg.proposedActions && msg.proposedActions.length > 0 && (
+                      {Array.isArray(msg.proposedActions) && msg.proposedActions.length > 0 && (
                         <div className="pl-9 space-y-2.5">
                           {msg.proposedActions.map((act) => {
                             const state = actionStates[act.id] || {
@@ -474,10 +468,11 @@ export const AdminAiCopilot: React.FC<AdminAiCopilotProps> = ({
                                   <div className="flex items-center gap-2 pt-1">
                                     <button
                                       type="button"
+                                      disabled={isReadOnly}
                                       onClick={() => void runAction(act)}
-                                      className="min-h-[34px] px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-xs font-semibold cursor-pointer"
+                                      className="min-h-[34px] px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                                     >
-                                      Confirm &amp; Apply
+                                      {isReadOnly ? 'Read-Only' : 'Confirm & Apply'}
                                     </button>
                                     <button
                                       type="button"

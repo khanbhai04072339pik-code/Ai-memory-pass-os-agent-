@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { Mic, MicOff, Radio, Volume2, X } from 'lucide-react';
 import { cleanTextForSpeech, getVoiceById } from '../lib/voiceRegistry';
 import { stopNarration } from '../lib/narrationEngine';
-import { fetchWithFirebaseAuth } from '../lib/apiClient';
+import { fetchWithFirebaseAuth, safeParseJsonResponse } from '../lib/apiClient';
 import type { ChatMessage, ProcessingStep } from '../types';
 
 type LivePhase =
@@ -256,11 +256,15 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               voiceLanguage,
             }),
           });
-          const data = await res.json();
-          if (!res.ok || !data.transcript) {
-            throw new Error(data.error || 'Did not catch that.');
+          const parsed = await safeParseJsonResponse<{
+            transcript?: string;
+            error?: string;
+          }>(res, '/api/transcribe');
+          const transcript = parsed.data?.transcript;
+          if (!parsed.ok || !transcript) {
+            throw new Error(parsed.errorMessage || 'Did not catch that.');
           }
-          dispatchTurn(data.transcript);
+          dispatchTurn(transcript);
         } catch (err) {
           setErrorMsg(err instanceof Error ? err.message : 'Voice transcription failed.');
           updatePhase(isMutedRef.current ? 'muted' : 'paused');
@@ -437,14 +441,19 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           voiceId: preferredVoice,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.audioBase64 || !isOpenRef.current || isMutedRef.current) {
+      const parsed = await safeParseJsonResponse<{
+        audioBase64?: string;
+        mimeType?: string;
+        error?: string;
+      }>(res, '/api/tts');
+      if (!parsed.ok || !parsed.data?.audioBase64 || !isOpenRef.current || isMutedRef.current) {
         if (isMutedRef.current) {
           updatePhase('muted');
           return;
         }
-        throw new Error(data.error || 'TTS failed');
+        throw new Error(parsed.errorMessage || 'TTS failed');
       }
+      const data = parsed.data;
 
       const audio = new Audio(
         `data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`
@@ -613,12 +622,12 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Live Voice Mode"
-          className="fixed inset-0 z-50 bg-white/98 dark:bg-[#0d0d0d]/98 backdrop-blur-2xl flex flex-col justify-between p-5 sm:p-8"
+          className="fixed inset-0 z-50 bg-white/95 dark:bg-[#050816]/95 backdrop-blur-2xl flex flex-col justify-between p-5 sm:p-8"
         >
           {/* Minimal Top Header */}
           <div className="flex items-center justify-between gap-3 max-w-2xl w-full mx-auto">
             <div className="min-w-0">
-              <p className="text-[11px] font-medium uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+              <p className="text-[11px] font-medium uppercase tracking-wider text-blue-600 dark:text-cyan-400">
                 Live Voice
               </p>
               <button
@@ -629,7 +638,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                     onOpenVoiceSettings();
                   }
                 }}
-                className="text-sm font-medium text-[#0d0d0d] dark:text-[#ececec] hover:underline truncate cursor-pointer text-left"
+                className="text-sm font-medium text-slate-900 dark:text-slate-100 hover:underline truncate cursor-pointer text-left"
               >
                 {activeVoice.name} · {activeVoice.accent}
               </button>
@@ -645,8 +654,8 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                   title="Keep voice guidance floating when opening Instagram, YouTube, Zomato or Swiggy"
                   className={`min-h-[36px] px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
                     continuousBackgroundVoice
-                      ? 'bg-emerald-500 text-white'
-                      : 'bg-black/[0.06] dark:bg-white/[0.08] text-[#5d5d5d] dark:text-[#b4b4b4] hover:text-[#0d0d0d] dark:hover:text-white'
+                      ? 'bg-gradient-to-r from-blue-600 to-cyan-500 text-white shadow-sm'
+                      : 'cosmic-card text-slate-600 dark:text-slate-300 hover:border-cyan-400/50'
                   }`}
                 >
                   <Radio className="w-3.5 h-3.5" />
@@ -660,14 +669,14 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                 type="button"
                 onClick={handleExit}
                 aria-label="Exit Live Voice Mode and return to chat"
-                className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full bg-black/[0.06] dark:bg-white/[0.08] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.1] dark:hover:bg-white/[0.15] cursor-pointer"
+                className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full cosmic-card text-slate-800 dark:text-slate-100 hover:border-cyan-400/50 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
           </div>
 
-          {/* Center ChatGPT-Style Voice Orb & Wave */}
+          {/* Center Cosmic Voice Orb & Wave */}
           <div className="flex-1 flex flex-col items-center justify-center text-center px-4 select-none">
             <div className="relative flex items-center justify-center w-72 h-72 sm:w-80 sm:h-80">
               {/* Ambient Glow */}
@@ -681,19 +690,19 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                         : phase === 'thinking' || phase === 'transcribing'
                           ? [1.05, 1.2, 1.05]
                           : 1.0,
-                  opacity: isMuted ? 0.14 : phase === 'paused' ? 0.22 : 0.48,
+                  opacity: isMuted ? 0.14 : phase === 'paused' ? 0.22 : 0.52,
                 }}
                 transition={{ duration: 1.8, repeat: Infinity, ease: 'easeInOut' }}
                 className={`absolute inset-2 rounded-full blur-3xl ${
                   isMuted
                     ? 'bg-rose-500/30 dark:bg-rose-500/25'
                     : phase === 'listening'
-                      ? 'bg-emerald-400/45 dark:bg-emerald-500/35'
+                      ? 'bg-cyan-400/45 dark:bg-cyan-500/35'
                       : phase === 'speaking'
-                        ? 'bg-sky-400/50 dark:bg-sky-500/40'
+                        ? 'bg-blue-500/50 dark:bg-indigo-500/40'
                         : phase === 'thinking' || phase === 'transcribing'
                           ? 'bg-amber-400/40 dark:bg-amber-500/30'
-                          : 'bg-slate-400/25 dark:bg-white/10'
+                          : 'bg-blue-400/25 dark:bg-blue-500/15'
                 }`}
               />
 
@@ -715,12 +724,12 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                   isMuted
                     ? 'border-rose-400/35'
                     : phase === 'listening'
-                      ? 'border-emerald-400/40'
+                      ? 'border-cyan-400/45'
                       : phase === 'speaking'
-                        ? 'border-sky-400/45'
+                        ? 'border-blue-400/50'
                         : phase === 'thinking' || phase === 'transcribing'
-                          ? 'border-amber-400/40'
-                          : 'border-black/10 dark:border-white/15'
+                          ? 'border-amber-400/45'
+                          : 'border-slate-300 dark:border-blue-400/25'
                 }`}
               />
 
@@ -748,16 +757,16 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                   isMuted
                     ? 'border-rose-400/40'
                     : phase === 'listening'
-                      ? 'border-emerald-400/60'
+                      ? 'border-cyan-400/65'
                       : phase === 'speaking'
-                        ? 'border-sky-400/60'
+                        ? 'border-blue-400/65'
                         : phase === 'thinking' || phase === 'transcribing'
-                          ? 'border-amber-400/60'
-                          : 'border-black/15 dark:border-white/15'
+                          ? 'border-amber-400/65'
+                          : 'border-slate-300 dark:border-blue-400/25'
                 }`}
               />
 
-              {/* Central ChatGPT-Style Orb */}
+              {/* Central Cosmic Orb */}
               <motion.button
                 type="button"
                 onClick={handleOrbTap}
@@ -766,14 +775,14 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                 aria-label={statusHeading}
                 className={`relative z-10 w-40 h-40 sm:w-44 sm:h-44 rounded-full flex flex-col items-center justify-center gap-2 shadow-2xl cursor-pointer transition-colors ${
                   isMuted
-                    ? 'bg-[#2a2a2a] dark:bg-[#1f1f1f] border border-rose-500/40 text-rose-400'
+                    ? 'bg-slate-900 dark:bg-[#0d142a] border border-rose-500/45 text-rose-400'
                     : phase === 'listening'
-                      ? 'bg-gradient-to-br from-emerald-400 via-teal-500 to-cyan-600 text-white shadow-emerald-500/40'
+                      ? 'bg-gradient-to-br from-cyan-400 via-blue-500 to-indigo-600 text-white shadow-cyan-500/40'
                       : phase === 'speaking'
-                        ? 'bg-gradient-to-br from-sky-300 via-blue-500 to-indigo-600 text-white shadow-sky-500/45'
+                        ? 'bg-gradient-to-br from-blue-400 via-indigo-500 to-violet-600 text-white shadow-blue-500/45'
                         : phase === 'thinking' || phase === 'transcribing'
                           ? 'bg-gradient-to-br from-amber-300 via-amber-400 to-orange-500 text-slate-950 shadow-amber-500/40'
-                          : 'bg-[#f4f4f4] dark:bg-[#212121] border border-black/10 dark:border-white/15 text-[#0d0d0d] dark:text-[#ececec]'
+                          : 'cosmic-card cosmic-card-glow text-slate-900 dark:text-slate-100'
                 }`}
               >
                 {isMuted ? (
@@ -813,11 +822,11 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               </motion.button>
             </div>
 
-            <h2 className="mt-5 font-display text-xl sm:text-2xl font-semibold text-[#0d0d0d] dark:text-[#ececec] max-w-md text-balance">
+            <h2 className="mt-5 font-display text-xl sm:text-2xl font-semibold text-slate-900 dark:text-slate-100 max-w-md text-balance">
               {statusHeading}
             </h2>
 
-            <p className="mt-2.5 text-xs sm:text-sm text-[#6e6e80] dark:text-[#9b9b9b] max-w-md min-h-[40px] line-clamp-3 leading-relaxed">
+            <p className="mt-2.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400 max-w-md min-h-[40px] line-clamp-3 leading-relaxed">
               {errorMsg
                 ? errorMsg
                 : isMuted
@@ -834,7 +843,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
             </p>
           </div>
 
-          {/* Minimal ChatGPT-Style Bottom Controls: Single-Tap Mute/Unmute + Interrupt/Close */}
+          {/* Minimal Bottom Controls: Single-Tap Mute/Unmute + Interrupt/Close */}
           <div className="max-w-md w-full mx-auto flex items-center justify-center gap-5 pb-[env(safe-area-inset-bottom)]">
             <button
               type="button"
@@ -844,7 +853,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               className={`min-h-[56px] px-6 rounded-full text-sm font-medium flex items-center gap-2.5 transition-all cursor-pointer shadow-lg ${
                 isMuted
                   ? 'bg-rose-600 hover:bg-rose-500 text-white shadow-rose-600/30'
-                  : 'bg-[#0d0d0d] dark:bg-white text-white dark:text-[#0d0d0d] hover:opacity-90'
+                  : 'bg-gradient-to-r from-blue-600 to-cyan-500 text-white hover:opacity-95 shadow-blue-500/25'
               }`}
             >
               {isMuted ? (
@@ -869,7 +878,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
                   startListening();
                 }}
                 aria-label="Interrupt speaking"
-                className="min-h-[56px] px-5 rounded-full bg-sky-500 hover:bg-sky-400 text-white text-sm font-medium flex items-center gap-2 shadow-lg shadow-sky-500/25 cursor-pointer"
+                className="min-h-[56px] px-5 rounded-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-sm font-semibold flex items-center gap-2 shadow-lg shadow-cyan-500/25 cursor-pointer"
               >
                 <Volume2 className="w-4 h-4" />
                 <span>Interrupt</span>
@@ -880,7 +889,7 @@ export const LiveVoiceOverlay: React.FC<LiveVoiceOverlayProps> = ({
               type="button"
               onClick={handleExit}
               aria-label="Close Live Voice Mode"
-              className="min-h-[56px] min-w-[56px] rounded-full bg-black/[0.06] dark:bg-white/[0.1] border border-black/[0.08] dark:border-white/[0.12] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.1] dark:hover:bg-white/[0.18] flex items-center justify-center cursor-pointer"
+              className="min-h-[56px] min-w-[56px] rounded-full cosmic-card text-slate-800 dark:text-slate-100 hover:border-cyan-400/50 flex items-center justify-center cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>

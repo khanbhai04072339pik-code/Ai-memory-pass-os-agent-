@@ -1,10 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowUpRight, Megaphone, X } from 'lucide-react';
-import type { PopupBannerConfig } from '../types';
+import type { PlanTier, PopupBannerConfig } from '../types';
+import {
+  isWithinAnnouncementSchedule,
+  matchesAnnouncementAudience,
+} from './BroadcastAlertBanner';
 
 interface AnnouncementPopupModalProps {
   banner: PopupBannerConfig | null;
+  userPlan?: PlanTier;
 }
 
 const DISMISS_STORAGE_KEY = 'amp_popup_dismissed_at';
@@ -20,6 +25,7 @@ function sanitizeCtaUrl(raw?: string): string {
 
 export const AnnouncementPopupModal: React.FC<AnnouncementPopupModalProps> = ({
   banner,
+  userPlan = 'free',
 }) => {
   const [dismissedAt, setDismissedAt] = useState<number>(() => {
     try {
@@ -39,6 +45,8 @@ export const AnnouncementPopupModal: React.FC<AnnouncementPopupModalProps> = ({
     Boolean(banner?.active) &&
     Boolean(banner?.title?.trim()) &&
     Boolean(banner?.message?.trim()) &&
+    matchesAnnouncementAudience(banner?.audience, userPlan) &&
+    isWithinAnnouncementSchedule(banner?.startDate, banner?.endDate) &&
     Number(banner?.updatedAt || 0) > dismissedAt;
 
   const handleDismiss = () => {
@@ -73,7 +81,7 @@ export const AnnouncementPopupModal: React.FC<AnnouncementPopupModalProps> = ({
             role="dialog"
             aria-modal="true"
             aria-labelledby="amp-popup-title"
-            className="relative z-10 w-full max-w-md rounded-2xl bg-white dark:bg-[#101318] border border-slate-200 dark:border-white/[0.12] shadow-2xl overflow-hidden"
+            className="relative z-10 w-full max-w-md rounded-2xl cosmic-card cosmic-card-glow shadow-2xl overflow-hidden"
           >
             <button
               type="button"
@@ -85,7 +93,7 @@ export const AnnouncementPopupModal: React.FC<AnnouncementPopupModalProps> = ({
             </button>
 
             {banner.imageUrl && !imageFailed ? (
-              <div className="w-full h-44 bg-slate-100 dark:bg-[#07090D] overflow-hidden">
+              <div className="w-full h-44 bg-slate-100 dark:bg-[#050816] overflow-hidden">
                 <img
                   src={banner.imageUrl}
                   referrerPolicy="no-referrer"
@@ -95,8 +103,8 @@ export const AnnouncementPopupModal: React.FC<AnnouncementPopupModalProps> = ({
                 />
               </div>
             ) : (
-              <div className="px-5 pt-5 pb-1 flex items-center gap-2 text-amber-600 dark:text-amber-400">
-                <div className="w-9 h-9 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-center justify-center">
+              <div className="px-5 pt-5 pb-1 flex items-center gap-2 text-blue-600 dark:text-cyan-300">
+                <div className="w-9 h-9 rounded-xl bg-blue-500/10 border border-blue-400/25 flex items-center justify-center">
                   <Megaphone className="w-4 h-4" />
                 </div>
                 <span className="text-xs font-semibold uppercase tracking-wider">
@@ -108,11 +116,11 @@ export const AnnouncementPopupModal: React.FC<AnnouncementPopupModalProps> = ({
             <div className="p-5 sm:p-6 space-y-3">
               <h2
                 id="amp-popup-title"
-                className="font-display text-lg font-semibold text-slate-900 dark:text-[#F4F5F7] pr-6"
+                className="font-display text-lg font-semibold text-slate-900 dark:text-slate-100 pr-6"
               >
                 {banner.title}
               </h2>
-              <p className="text-xs sm:text-sm text-slate-600 dark:text-[#D1D5DB] whitespace-pre-wrap leading-relaxed">
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap leading-relaxed">
                 {banner.message}
               </p>
 
@@ -120,7 +128,7 @@ export const AnnouncementPopupModal: React.FC<AnnouncementPopupModalProps> = ({
                 <button
                   type="button"
                   onClick={handleDismiss}
-                  className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 dark:border-white/10 text-xs font-medium text-slate-700 dark:text-[#D1D5DB] hover:bg-slate-100 dark:hover:bg-white/[0.06] cursor-pointer"
+                  className="min-h-[40px] px-4 py-2 rounded-xl cosmic-card text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-cyan-400/50 cursor-pointer"
                 >
                   Dismiss
                 </button>
@@ -130,7 +138,7 @@ export const AnnouncementPopupModal: React.FC<AnnouncementPopupModalProps> = ({
                     target="_blank"
                     rel="noopener noreferrer"
                     onClick={handleDismiss}
-                    className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-950 dark:bg-amber-400 text-white dark:text-[#07090D] text-xs font-semibold flex items-center gap-1.5 hover:opacity-90"
+                    className="min-h-[40px] px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 text-white text-xs font-semibold flex items-center gap-1.5 hover:opacity-95 shadow-sm"
                   >
                     <span>{banner.ctaLabel}</span>
                     <ArrowUpRight className="w-3.5 h-3.5" />

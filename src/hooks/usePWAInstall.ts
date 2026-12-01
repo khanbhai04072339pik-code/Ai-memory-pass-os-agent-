@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
@@ -18,9 +19,15 @@ export interface PWAInstallState {
 export function usePWAInstall(): PWAInstallState {
   const [deferredPrompt, setDeferredPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState(false);
+  const [isInstalled, setIsInstalled] = useState(() =>
+    Capacitor.isNativePlatform()
+  );
 
   const envFlags = useMemo(() => {
+    const isNativeApk =
+      Capacitor.isNativePlatform() ||
+      (typeof window !== 'undefined' &&
+        Boolean(window.AndroidOSBridge?.isNativeBridgeAvailable?.()));
     if (typeof navigator === 'undefined') {
       return {
         isIOS: false,
@@ -36,12 +43,20 @@ export function usePWAInstall(): PWAInstallState {
     const isAndroid = /Android/i.test(ua);
     const isVivoBrowser = /VivoBrowser/i.test(ua);
     const isInAppWebView =
+      !isNativeApk &&
       /FBAN|FBAV|Instagram|WhatsApp|Line\/|Telegram|; wv\)/i.test(ua);
     return { isIOS, isAndroid, isVivoBrowser, isInAppWebView };
   }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    if (
+      Capacitor.isNativePlatform() ||
+      Boolean(window.AndroidOSBridge?.isNativeBridgeAvailable?.())
+    ) {
+      setIsInstalled(true);
+      return;
+    }
 
     const standaloneMatch = window.matchMedia('(display-mode: standalone)');
     const checkStandalone = () => {

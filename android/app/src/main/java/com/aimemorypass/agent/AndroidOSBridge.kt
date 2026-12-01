@@ -260,6 +260,68 @@ class AndroidOSBridge(private val context: Context) {
     }
 
     @JavascriptInterface
+    fun launchUpiPayment(upiUri: String, targetPackage: String): String {
+        return try {
+            val cleanUri = upiUri.trim()
+            if (!cleanUri.startsWith("upi://pay", ignoreCase = true)) {
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("error", "Invalid UPI payment link.")
+                }.toString()
+            }
+
+            val parsedUri = Uri.parse(cleanUri)
+            val cleanPackage = targetPackage.trim()
+            val pm = context.packageManager
+
+            if (cleanPackage.isNotBlank()) {
+                val appIntent = Intent(Intent.ACTION_VIEW, parsedUri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    setPackage(cleanPackage)
+                }
+                if (appIntent.resolveActivity(pm) != null) {
+                    context.startActivity(appIntent)
+                    return JSONObject().apply {
+                        put("ok", true)
+                        put("channel", "android_upi_package")
+                        put("packageName", cleanPackage)
+                    }.toString()
+                }
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("notInstalled", true)
+                    put("error", "Selected UPI app ($cleanPackage) is not installed. Try another UPI app or Choose App.")
+                }.toString()
+            }
+
+            val baseIntent = Intent(Intent.ACTION_VIEW, parsedUri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (baseIntent.resolveActivity(pm) == null) {
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("noUpiApp", true)
+                    put("error", "No compatible UPI app found on this device. Scan the QR code or copy the UPI ID.")
+                }.toString()
+            }
+
+            val chooserIntent = Intent.createChooser(baseIntent, "Pay with UPI").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooserIntent)
+            JSONObject().apply {
+                put("ok", true)
+                put("channel", "android_upi_chooser")
+            }.toString()
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("ok", false)
+                put("error", e.message ?: "Unable to launch UPI app.")
+            }.toString()
+        }
+    }
+
+    @JavascriptInterface
     fun scheduleVoiceAlarm(payloadJson: String) {
         try {
             val data = JSONObject(payloadJson)

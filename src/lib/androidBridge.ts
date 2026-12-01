@@ -34,6 +34,7 @@ export interface NativeAndroidBridgeInterface {
   openAppDetailsSettings?: () => void;
   openPlayStoreUpdate?: (packageName: string) => void;
   copyToClipboard?: (text: string) => void;
+  launchUpiPayment?: (upiUri: string, targetPackage: string) => string;
   scheduleVoiceAlarm?: (payloadJson: string) => void;
   executeAction?: (payloadJson: string) => string;
   speakNarration?: (text: string, lang: string, flush: boolean) => void;
@@ -460,6 +461,40 @@ export async function executeAndroidOSAction(
   };
 }
 
+export type UpiAppId = 'chooser' | 'gpay' | 'phonepe' | 'paytm' | 'bhim';
+
+export const UPI_APP_OPTIONS: Array<{
+  id: UpiAppId;
+  label: string;
+  packageName: string;
+  iosScheme?: string;
+}> = [
+  { id: 'chooser', label: 'Any UPI App', packageName: '' },
+  {
+    id: 'gpay',
+    label: 'Google Pay',
+    packageName: 'com.google.android.apps.nbu.paisa.user',
+    iosScheme: 'tez://upi/pay',
+  },
+  {
+    id: 'phonepe',
+    label: 'PhonePe',
+    packageName: 'com.phonepe.app',
+    iosScheme: 'phonepe://pay',
+  },
+  {
+    id: 'paytm',
+    label: 'Paytm',
+    packageName: 'net.one97.paytm',
+    iosScheme: 'paytmmp://pay',
+  },
+  {
+    id: 'bhim',
+    label: 'BHIM',
+    packageName: 'in.org.npci.upiapp',
+  },
+];
+
 export function buildUpiPaymentUri(params: {
   vpa: string;
   merchantName: string;
@@ -482,18 +517,62 @@ export function buildUpiPaymentUri(params: {
   return `upi://pay?${qs.toString()}`;
 }
 
-export function launchUpiIntent(upiUri: string): { launched: boolean; isMobileDevice: boolean } {
+export function launchUpiIntent(
+  upiUri: string,
+  preferredApp: UpiAppId = 'chooser'
+): { launched: boolean; isMobileDevice: boolean; error?: string } {
   if (typeof window === 'undefined') {
-    return { launched: false, isMobileDevice: false };
+    return { launched: false, isMobileDevice: false, error: 'Window unavailable.' };
   }
-  const isAndroidOrMobile =
-    /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '') ||
-    Boolean(window.AndroidOSBridge?.isNativeBridgeAvailable?.()) ||
-    Capacitor.isNativePlatform();
+  const cleanUri = upiUri.trim();
+  if (!/^upi:\/\/pay\?/i.test(cleanUri)) {
+    return { launched: false, isMobileDevice: false, error: 'Invalid UPI payment URI.' };
+  }
 
-  // Trigger native Android/mobile UPI Intent (opens GPay / PhonePe / Paytm / BHIM picker)
+  const appMeta = UPI_APP_OPTIONS.find((item) => item.id === preferredApp) || UPI_APP_OPTIONS[0];
+  const ua = navigator.userAgent || '';
+  const isNativeApk = Boolean(window.AndroidOSBridge?.isNativeBridgeAvailable?.());
+  const isAndroid = /Android/i.test(ua);
+  const isIos = /iPhone|iPad|iPod/i.test(ua);
+  const isAndroidOrMobile = isAndroid || isIos || isNativeApk || Capacitor.isNativePlatform();
+
+  // 1. Installed Android APK bridge: invoke native ACTION_VIEW / createChooser directly
+  if (isNativeApk && typeof window.AndroidOSBridge?.launchUpiPayment === 'function') {
+    try {
+      const rawResult = window.AndroidOSBridge.launchUpiPayment(cleanUri, appMeta.packageName);
+      const parsed = JSON.parse(rawResult) as { ok?: boolean; error?: string };
+      if (!parsed.ok) {
+        return {
+          launched: false,
+          isMobileDevice: true,
+          error: parsed.error || `Unable to launch ${appMeta.label}.`,
+        };
+      }
+      return { launched: true, isMobileDevice: true };
+    } catch {
+      // Fall through to link dispatch if bridge JSON parsing fails
+    }
+  }
+
+  if (!isAndroidOrMobile) {
+    // Desktop browser cannot invoke Android UPI apps directly; guide user to QR scanner cleanly
+    return {
+      launched: true,
+      isMobileDevice: false,
+    };
+  }
+
+  // 2. Android / iOS mobile web deep link / intent dispatch
+  let dispatchUri = cleanUri;
+  const queryPart = cleanUri.replace(/^upi:\/\/pay\?/i, '');
+  if (isAndroid && appMeta.packageName) {
+    dispatchUri = `intent://pay?${queryPart}#Intent;scheme=upi;package=${appMeta.packageName};end`;
+  } else if (isIos && appMeta.iosScheme) {
+    dispatchUri = `${appMeta.iosScheme}?${queryPart}`;
+  }
+
   const anchor = document.createElement('a');
-  anchor.href = upiUri;
+  anchor.href = dispatchUri;
   anchor.style.display = 'none';
   document.body.appendChild(anchor);
   anchor.click();
@@ -501,7 +580,7 @@ export function launchUpiIntent(upiUri: string): { launched: boolean; isMobileDe
 
   return {
     launched: true,
-    isMobileDevice: isAndroidOrMobile,
+    isMobileDevice: true,
   };
 }
 

@@ -12,9 +12,17 @@ import {
   Upload,
   Image as ImageIcon,
   Tag,
+  Clock,
+  RotateCcw,
+  ShieldCheck,
 } from 'lucide-react';
 import { PLAN_CATALOG } from '../lib/plans';
-import { buildUpiPaymentUri, launchUpiIntent } from '../lib/androidBridge';
+import {
+  buildUpiPaymentUri,
+  launchUpiIntent,
+  UPI_APP_OPTIONS,
+  type UpiAppId,
+} from '../lib/androidBridge';
 import {
   submitPaymentVerificationRequest,
   uploadUserPaymentScreenshot,
@@ -37,6 +45,7 @@ export interface UpiIntentSession {
   isPlaceholderVpa: boolean;
   transactionRef: string;
   upiUri: string;
+  isRenewal?: boolean;
 }
 
 interface UpiQrPaymentPanelProps {
@@ -58,22 +67,30 @@ export const UpiQrPaymentPanel: React.FC<UpiQrPaymentPanelProps> = ({
   const [qrError, setQrError] = useState<string>('');
   const [utrInput, setUtrInput] = useState<string>('');
   const [copiedVpa, setCopiedVpa] = useState(false);
-  const [intentLaunched, setIntentLaunched] = useState(false);
+  const [selectedUpiApp, setSelectedUpiApp] = useState<UpiAppId>('chooser');
+  const [upiFlowState, setUpiFlowState] = useState<
+    'idle' | 'launched' | 'returned' | 'pending_in_app' | 'cancelled' | 'failed'
+  >('idle');
   const [desktopIntentHint, setDesktopIntentHint] = useState(false);
+  const [launchError, setLaunchError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [confirmError, setConfirmError] = useState('');
+  const [showOptionalProof, setShowOptionalProof] = useState(false);
+  const submittedRefsRef = useRef<Set<string>>(new Set());
 
   const [screenshotUrl, setScreenshotUrl] = useState<string>('');
   const [screenshotStoragePath, setScreenshotStoragePath] = useState<string>('');
   const [screenshotName, setScreenshotName] = useState<string>('');
   const [uploadPct, setUploadPct] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const utrInputRef = useRef<HTMLInputElement>(null);
 
   const [promoInput, setPromoInput] = useState('');
   const [appliedPromo, setAppliedPromo] = useState<PromoCodeEntry | null>(null);
   const [promoStatus, setPromoStatus] = useState<string>('');
   const [isCheckingPromo, setIsCheckingPromo] = useState(false);
 
+  const isRenewalFlow = Boolean(session.isRenewal);
   const planSpec = PLAN_CATALOG[session.plan];
   const useCustomQr =
     paymentSettings.qrMode === 'custom' &&
@@ -88,7 +105,7 @@ export const UpiQrPaymentPanel: React.FC<UpiQrPaymentPanelProps> = ({
         vpa: session.upiVpa,
         merchantName: session.merchantName,
         amountInr: finalAmountInr,
-        transactionNote: `${planSpec.name} (${appliedPromo.code})`,
+        transactionNote: `${planSpec.name} ${isRenewalFlow ? 'Renewal' : 'Upgrade'} (${appliedPromo.code})`,
         transactionRef: session.transactionRef,
       })
     : session.upiUri;
@@ -122,7 +139,26 @@ export const UpiQrPaymentPanel: React.FC<UpiQrPaymentPanelProps> = ({
     };
   }, [effectiveUpiUri, useCustomQr]);
 
+  useEffect(() => {
+    if (upiFlowState !== 'launched') return;
+    const markReturned = () => {
+      if (document.visibilityState === 'visible') {
+        setUpiFlowState((prev) => (prev === 'launched' ? 'returned' : prev));
+      }
+    };
+    const handleWindowFocus = () => {
+      setUpiFlowState((prev) => (prev === 'launched' ? 'returned' : prev));
+    };
+    document.addEventListener('visibilitychange', markReturned);
+    window.addEventListener('focus', handleWindowFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', markReturned);
+      window.removeEventListener('focus', handleWindowFocus);
+    };
+  }, [upiFlowState]);
+
   const handleApplyPromo = async () => {
+    if (isCheckingPromo) return;
     setPromoStatus('');
     if (!promoInput.trim()) return;
     setIsCheckingPromo(true);
@@ -135,15 +171,32 @@ export const UpiQrPaymentPanel: React.FC<UpiQrPaymentPanelProps> = ({
         setAppliedPromo(null);
         setPromoStatus(result.reason || 'Invalid promo code.');
       }
+    } catch (err) {
+      setAppliedPromo(null);
+      setPromoStatus(
+        err instanceof Error ? err.message : 'Unable to validate promo code right now.'
+      );
     } finally {
       setIsCheckingPromo(false);
     }
   };
 
-  const handleTriggerUpiApp = () => {
+  const handleTriggerUpiApp = (overrideApp?: UpiAppId) => {
     setConfirmError('');
-    const result = launchUpiIntent(effectiveUpiUri);
-    setIntentLaunched(result.launched);
+    setLaunchError('');
+    const targetApp = overrideApp ?? selectedUpiApp;
+    if (overrideApp) {
+      setSelectedUpiApp(overrideApp);
+    }
+    const result = launchUpiIntent(effectiveUpiUri, targetApp);
+    if (!result.launched) {
+      setLaunchError(
+        result.error || 'Could not open selected UPI app. Please scan the QR code or try Any UPI App.'
+      );
+      setUpiFlowState('failed');
+      return;
+    }
+    setUpiFlowState('launched');
     setDesktopIntentHint(!result.isMobileDevice);
   };
 
@@ -159,6 +212,7 @@ export const UpiQrPaymentPanel: React.FC<UpiQrPaymentPanelProps> = ({
 
   const handleScreenshotPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     if (!file.type.startsWith('image/')) {
       setConfirmError('Please select a valid image screenshot (PNG, JPG, WebP).');
@@ -183,17 +237,23 @@ export const UpiQrPaymentPanel: React.FC<UpiQrPaymentPanelProps> = ({
   };
 
   const handleSubmitVerification = async () => {
+    if (isSubmitting || uploadPct !== null) return;
+    if (submittedRefsRef.current.has(session.transactionRef)) {
+      setConfirmError('यह पेमेंट रिक्वेस्ट पहले ही सबमिट हो चुकी है (Pending Verification).');
+      return;
+    }
+
     const cleanUtr = utrInput.trim();
-    if (cleanUtr.length < 6 && !screenshotUrl) {
-      setConfirmError(
-        'Enter your UPI Reference / UTR number (minimum 6 characters) or upload your payment screenshot.'
-      );
+    if (cleanUtr.length > 0 && cleanUtr.length < 4) {
+      setConfirmError('यदि आप UTR दर्ज कर रहे हैं तो कम से कम 4 अक्षर/अंक लिखें, या इसे खाली छोड़ें।');
       return;
     }
 
     setConfirmError('');
     setIsSubmitting(true);
     try {
+      const utrPayload =
+        cleanUtr || (screenshotUrl ? 'SCREENSHOT_ATTACHED' : 'UPI_INTENT_PENDING');
       const reqId = await submitPaymentVerificationRequest({
         uid: user.uid,
         userEmail: user.email || user.phone || 'Verified User',
@@ -202,16 +262,19 @@ export const UpiQrPaymentPanel: React.FC<UpiQrPaymentPanelProps> = ({
         requestedPlan: session.plan,
         amountInr: finalAmountInr,
         transactionRef: session.transactionRef,
-        utrNumber: cleanUtr || 'SCREENSHOT_ATTACHED',
+        utrNumber: utrPayload,
         screenshotUrl: screenshotUrl || undefined,
         screenshotStoragePath: screenshotStoragePath || undefined,
         promoCode: appliedPromo?.code,
         discountPercent: appliedPromo?.discountPercent,
       });
+      submittedRefsRef.current.add(session.transactionRef);
       onSubmitted(reqId);
     } catch (err) {
       setConfirmError(
-        err instanceof Error ? err.message : 'Payment submission failed.'
+        err instanceof Error
+          ? err.message
+          : 'पेमेंट रिक्वेस्ट सबमिट नहीं हो पाई। कृपया दोबारा प्रयास करें।'
       );
     } finally {
       setIsSubmitting(false);
@@ -220,21 +283,22 @@ export const UpiQrPaymentPanel: React.FC<UpiQrPaymentPanelProps> = ({
 
   return (
     <div className="mt-5 space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-white/[0.08]">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200/80 dark:border-blue-400/15">
         <button
           type="button"
           onClick={onBack}
-          className="min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 text-xs font-medium text-slate-700 dark:text-[#D1D5DB] hover:bg-slate-100 dark:hover:bg-white/[0.06] flex items-center gap-1.5 cursor-pointer"
+          disabled={isSubmitting}
+          className="min-h-[40px] px-3 py-1.5 rounded-xl cosmic-card text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-cyan-400/50 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
           <span>Back to Plans</span>
         </button>
 
         <div className="text-right">
-          <div className="text-xs text-slate-500 dark:text-[#9CA3AF]">
-            {planSpec.name} · {planSpec.modelDisplayName}
+          <div className="text-xs text-slate-500 dark:text-slate-400">
+            {planSpec.name} · {isRenewalFlow ? '30-Day Renewal' : planSpec.modelDisplayName}
           </div>
-          <div className="font-mono tabular-nums text-lg font-semibold text-slate-900 dark:text-[#F4F5F7]">
+          <div className="font-mono tabular-nums text-lg font-semibold text-slate-900 dark:text-slate-100">
             {appliedPromo && (
               <span className="text-xs line-through text-slate-400 mr-2">
                 ₹{session.amountFormatted}
@@ -248,9 +312,9 @@ export const UpiQrPaymentPanel: React.FC<UpiQrPaymentPanelProps> = ({
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-start">
         {/* Left: QR Code Fallback / Desktop Scanner */}
-        <div className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#13161B] p-5 flex flex-col items-center text-center">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-[#D1D5DB]">
-            <QrCode className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+        <div className="rounded-2xl cosmic-card cosmic-card-glow p-5 flex flex-col items-center text-center">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200">
+            <QrCode className="w-4 h-4 text-amber-500 dark:text-amber-400" />
             <span>{useCustomQr ? 'Scan Merchant QR' : 'Scan with any UPI App'}</span>
           </div>
 
@@ -265,7 +329,7 @@ export const UpiQrPaymentPanel: React.FC<UpiQrPaymentPanelProps> = ({
             ) : qrDataUrl ? (
               <img
                 src={qrDataUrl}
-                alt={`UPI QR Code for ₹${session.amountFormatted} to ${session.upiVpa}`}
+                alt={`UPI QR Code for ₹${finalAmountFormatted} to ${session.upiVpa}`}
                 className="w-44 h-44 object-contain"
               />
             ) : qrError ? (
@@ -280,22 +344,22 @@ export const UpiQrPaymentPanel: React.FC<UpiQrPaymentPanelProps> = ({
           </div>
 
           <div className="mt-3 w-full space-y-1.5">
-            <div className="text-xs text-slate-500 dark:text-[#9CA3AF]">
-              Payee: <span className="font-medium text-slate-800 dark:text-[#F4F5F7]">{session.merchantName}</span>
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              Payee: <span className="font-medium text-slate-800 dark:text-slate-100">{session.merchantName}</span>
             </div>
             <div className="flex items-center justify-center gap-2">
-              <code className="font-mono text-xs text-slate-800 dark:text-[#E5E7EB] break-all">
+              <code className="font-mono text-xs text-slate-800 dark:text-cyan-200 break-all">
                 VPA: {session.upiVpa}
               </code>
               <button
                 type="button"
                 onClick={handleCopyVpa}
                 aria-label="Copy UPI ID"
-                className="min-h-[32px] px-2 py-1 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] text-xs text-slate-700 dark:text-[#D1D5DB] hover:bg-slate-100 dark:hover:bg-white/[0.06] flex items-center gap-1 cursor-pointer shrink-0"
+                className="min-h-[32px] px-2 py-1 rounded-lg cosmic-card text-xs text-slate-700 dark:text-slate-200 hover:border-cyan-400/50 flex items-center gap-1 cursor-pointer shrink-0"
               >
                 {copiedVpa ? (
                   <>
-                    <Check className="w-3 h-3 text-emerald-600" />
+                    <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
                     <span>Copied</span>
                   </>
                 ) : (
@@ -309,10 +373,10 @@ export const UpiQrPaymentPanel: React.FC<UpiQrPaymentPanelProps> = ({
           </div>
         </div>
 
-        {/* Right: Promo Code, Native UPI Intent & UTR Verification Submission */}
-        <div className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#13161B] p-5 space-y-4">
-          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] p-3 space-y-2">
-            <label className="text-[11px] font-medium text-slate-600 dark:text-[#9CA3AF] flex items-center gap-1.5">
+        {/* Right: Promo Code, Native UPI Intent & One-Tap Direct UPI Confirmation */}
+        <div className="rounded-2xl cosmic-card p-5 space-y-4">
+          <div className="rounded-xl bg-white dark:bg-[#070b18] border border-slate-200 dark:border-blue-400/15 p-3 space-y-2">
+            <label className="text-[11px] font-medium text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
               <Tag className="w-3.5 h-3.5 text-amber-500" />
               <span>Have a Promo Code?</span>
             </label>
@@ -325,7 +389,7 @@ export const UpiQrPaymentPanel: React.FC<UpiQrPaymentPanelProps> = ({
                   setPromoInput(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''))
                 }
                 placeholder="e.g. ZEESHAN20"
-                className="flex-1 min-h-[36px] px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-[#13161B] border border-slate-200 dark:border-white/10 font-mono text-xs text-slate-900 dark:text-[#F4F5F7] focus:outline-none"
+                className="flex-1 min-h-[36px] px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-[#0b1124] border border-slate-200 dark:border-blue-400/20 font-mono text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-cyan-500"
               />
               {appliedPromo ? (
                 <button
@@ -363,82 +427,197 @@ export const UpiQrPaymentPanel: React.FC<UpiQrPaymentPanelProps> = ({
             )}
           </div>
 
-          <div>
-            <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-[#F4F5F7]">
-              1. Pay ₹{finalAmountFormatted} via PhonePe / GPay / Paytm
+          <div className="space-y-2.5">
+            <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+              1. Pay ₹{finalAmountFormatted} via Direct UPI
             </h3>
-            <p className="mt-1 text-xs text-slate-600 dark:text-[#9CA3AF] leading-relaxed">
-              Tap below to open your UPI app with ₹{finalAmountFormatted} pre-filled for {session.merchantName}.
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              अपना UPI ऐप चुनें और {session.merchantName} ({session.upiVpa}) को ₹{finalAmountFormatted} पे करें।
             </p>
+
+            {/* Compatible UPI App Selector */}
+            <div className="flex flex-wrap gap-1.5">
+              {UPI_APP_OPTIONS.map((appOpt) => {
+                const active = selectedUpiApp === appOpt.id;
+                return (
+                  <button
+                    key={appOpt.id}
+                    type="button"
+                    onClick={() => setSelectedUpiApp(appOpt.id)}
+                    className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-emerald-600 border-emerald-500 text-white shadow-sm'
+                        : 'bg-white dark:bg-[#070b18] border-slate-200 dark:border-blue-400/20 text-slate-700 dark:text-slate-200 hover:border-emerald-500/60'
+                    }`}
+                  >
+                    {appOpt.label}
+                  </button>
+                );
+              })}
+            </div>
+
             <a
               href={effectiveUpiUri}
               onClick={(e) => {
                 e.preventDefault();
                 handleTriggerUpiApp();
               }}
-              className="mt-3 w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm"
             >
               <Smartphone className="w-4 h-4 shrink-0" />
-              <span>Pay ₹{finalAmountFormatted} via UPI App</span>
+              <span>
+                Pay ₹{finalAmountFormatted} with{' '}
+                {UPI_APP_OPTIONS.find((o) => o.id === selectedUpiApp)?.label || 'UPI App'}
+              </span>
             </a>
 
-            {intentLaunched && (
-              <p className="mt-2 text-xs text-emerald-700 dark:text-emerald-300">
-                {desktopIntentHint
-                  ? 'On desktop, scan the QR code on the left with PhonePe, GPay, or Paytm.'
-                  : 'UPI app opened. Complete payment and submit your UTR below.'}
-              </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>
+                UPI PIN केवल आपके UPI ऐप में सुरक्षित रहता है। पेमेंट के बाद Admin वेरिफिकेशन से प्लान और कोटा तुरंत अपडेट होगा।
+              </span>
+            </p>
+
+            {launchError && (
+              <div className="rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 p-2.5 text-xs text-rose-700 dark:text-rose-300 space-y-2">
+                <div className="flex items-start gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>{launchError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleTriggerUpiApp('chooser')}
+                  className="text-[11px] font-semibold underline cursor-pointer"
+                >
+                  Open System UPI App Chooser Instead
+                </button>
+              </div>
+            )}
+
+            {(upiFlowState === 'launched' || upiFlowState === 'returned') && !launchError && (
+              <div className="rounded-xl bg-white dark:bg-[#070b18] border border-emerald-500/35 p-3 space-y-2 text-xs">
+                <p className="text-emerald-700 dark:text-emerald-300 font-medium">
+                  {desktopIntentHint
+                    ? 'Desktop browser detected: बाईं तरफ का QR कोड GPay, PhonePe, Paytm या BHIM से स्कैन करें, फिर नीचे सबमिट दबाएं।'
+                    : upiFlowState === 'returned'
+                      ? 'UPI ऐप से वापस आने के बाद नीचे पेमेंट स्टेटस चुनें:'
+                      : 'UPI ऐप खुल गया है। PIN डालकर पेमेंट पूरा करें और वापस आकर कन्फर्म करें:'}
+                </p>
+                {!desktopIntentHint && (
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isSubmitting || uploadPct !== null}
+                      onClick={() => void handleSubmitVerification()}
+                      className="min-h-[32px] px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-60"
+                    >
+                      Paid — Submit Request Now
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setUpiFlowState('pending_in_app')}
+                      className="min-h-[32px] px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 text-[11px] font-semibold cursor-pointer"
+                    >
+                      Payment Pending
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setUpiFlowState('cancelled')}
+                      className="min-h-[32px] px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-white/[0.06] text-slate-700 dark:text-slate-300 text-[11px] font-medium cursor-pointer"
+                    >
+                      Cancelled / Failed
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {upiFlowState === 'pending_in_app' && (
+              <div className="rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-400/30 p-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                <Clock className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                <span>
+                  आपका पेमेंट UPI ऐप में Pending है। पेमेंट सफल होते ही नीचे &ldquo;Payment Completed — Submit Request&rdquo; बटन दबाएं।
+                </span>
+              </div>
+            )}
+
+            {upiFlowState === 'cancelled' && (
+              <div className="rounded-xl bg-slate-100 dark:bg-white/[0.05] border border-slate-200 dark:border-white/10 p-3 text-xs text-slate-700 dark:text-slate-300 flex items-center justify-between gap-2">
+                <span>पेमेंट रद्द हुआ। कोई चार्ज नहीं कटा और प्लान नहीं बदला गया।</span>
+                <button
+                  type="button"
+                  onClick={() => handleTriggerUpiApp()}
+                  className="min-h-[30px] px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Retry UPI</span>
+                </button>
+              </div>
             )}
           </div>
 
-          <div className="pt-4 border-t border-slate-200 dark:border-white/[0.08] space-y-3">
-            <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-[#F4F5F7]">
-              2. Submit UTR / Proof to Activate {planSpec.name}
-            </h3>
-
-            <label className="block text-xs text-slate-600 dark:text-[#9CA3AF]">
-              UPI Reference / UTR Number
-              <input
-                type="text"
-                value={utrInput}
-                onChange={(e) => setUtrInput(e.target.value)}
-                placeholder="e.g. 432198765432"
-                className="mt-1.5 w-full min-h-[40px] px-3 py-2 rounded-xl bg-white dark:bg-[#0B0D10] border border-slate-200 dark:border-white/10 text-xs font-mono text-slate-900 dark:text-[#F4F5F7] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-              />
-            </label>
-
-            <div>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                onChange={handleScreenshotPick}
-                className="hidden"
-              />
+          <div className="pt-4 border-t border-slate-200/80 dark:border-blue-400/15 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                2. Confirm UPI Payment ({isRenewalFlow ? 'Renew' : 'Upgrade'} {planSpec.name})
+              </h3>
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={uploadPct !== null}
-                className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-dashed border-slate-300 dark:border-white/15 bg-white dark:bg-[#0B0D10] text-xs font-medium text-slate-700 dark:text-[#D1D5DB] hover:border-amber-500 dark:hover:border-amber-400/50 flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                onClick={() => setShowOptionalProof((v) => !v)}
+                className="text-[11px] font-medium text-blue-600 dark:text-cyan-300 hover:underline cursor-pointer"
               >
-                {uploadPct !== null ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500" />
-                    <span>Uploading Screenshot ({uploadPct}%)…</span>
-                  </>
-                ) : screenshotUrl ? (
-                  <>
-                    <ImageIcon className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                    <span className="truncate">Attached: {screenshotName || 'Payment Proof'}</span>
-                  </>
-                ) : (
-                  <>
-                    <Upload className="w-3.5 h-3.5 shrink-0" />
-                    <span>Attach Payment Screenshot (Optional)</span>
-                  </>
-                )}
+                {showOptionalProof ? 'Hide UTR / Screenshot' : '+ Add UTR / Screenshot (Optional)'}
               </button>
             </div>
+
+            {showOptionalProof && (
+              <div className="space-y-2.5">
+                <label className="block text-xs text-slate-600 dark:text-slate-400">
+                  UPI Reference / UTR Number (Optional)
+                  <input
+                    ref={utrInputRef}
+                    type="text"
+                    value={utrInput}
+                    onChange={(e) => setUtrInput(e.target.value)}
+                    placeholder="Optional: e.g. 432198765432"
+                    className="mt-1.5 w-full min-h-[40px] px-3 py-2 rounded-xl bg-white dark:bg-[#070b18] border border-slate-200 dark:border-blue-400/20 text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/40"
+                  />
+                </label>
+
+                <div>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleScreenshotPick}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={uploadPct !== null}
+                    className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-dashed border-slate-300 dark:border-blue-400/25 bg-white dark:bg-[#070b18] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-cyan-400/60 flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    {uploadPct !== null ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-500" />
+                        <span>Uploading Screenshot ({uploadPct}%)…</span>
+                      </>
+                    ) : screenshotUrl ? (
+                      <>
+                        <ImageIcon className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                        <span className="truncate">Attached: {screenshotName || 'Payment Proof'}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Upload className="w-3.5 h-3.5 shrink-0" />
+                        <span>Attach Payment Screenshot (Optional)</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {confirmError && (
               <div className="text-xs text-rose-600 dark:text-rose-400 flex items-start gap-1.5">
@@ -449,21 +628,21 @@ export const UpiQrPaymentPanel: React.FC<UpiQrPaymentPanelProps> = ({
 
             <button
               type="button"
-              onClick={handleSubmitVerification}
+              onClick={() => void handleSubmitVerification()}
               disabled={isSubmitting || uploadPct !== null}
-              className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 hover:bg-slate-800 dark:hover:bg-slate-200 text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+              className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:opacity-95 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60 shadow-sm"
             >
               {isSubmitting ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
               ) : (
                 <>
                   <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>Submit Payment for Verification</span>
+                  <span>Payment Completed — Submit Request</span>
                 </>
               )}
             </button>
 
-            <p className="text-[11px] text-slate-500 dark:text-[#9CA3AF] font-mono">
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
               Ref: {session.transactionRef}
             </p>
           </div>

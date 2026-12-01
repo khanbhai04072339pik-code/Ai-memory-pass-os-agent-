@@ -9,3 +9,14 @@ coverage/
 !.env.example
 .gemini-key-vault.json
 .app-killswitch-state.json
+.subscription-usage-store.json
+.subscription-usage-store.json.tmp
+*.apk
+*.aab
+*.jks
+*.keystore
+android/.gradle/
+android/local.properties
+android/build/
+android/app/build/
+

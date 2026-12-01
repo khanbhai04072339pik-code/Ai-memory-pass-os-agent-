@@ -12,6 +12,16 @@
         "authProvider": { "type": "string", "enum": ["google", "phone", "email"] },
         "activePlan": { "type": "string", "enum": ["free", "pro", "ultra"] },
         "activeModel": { "type": "string", "maxLength": 64 },
+        "subscriptionStatus": { "type": "string", "enum": ["free", "active", "expired", "cancelled"] },
+        "subscriptionStartedAt": { "type": "number" },
+        "subscriptionExpiresAt": { "type": "number" },
+        "billingCycleStart": { "type": "number" },
+        "billingCycleEnd": { "type": "number" },
+        "lastSubscriptionPlan": { "type": "string", "enum": ["free", "pro", "ultra"] },
+        "dailyUsageDate": { "type": "string", "maxLength": 20 },
+        "dailyMessagesUsed": { "type": "number" },
+        "monthlyUsageKey": { "type": "string", "maxLength": 40 },
+        "monthlyMessagesUsed": { "type": "number" },
         "voiceLanguage": { "type": "string", "enum": ["en-IN", "hi-IN", "hinglish"] },
         "preferredVoice": { "type": "string", "maxLength": 64 },
         "securityShieldAlwaysOn": { "type": "boolean" },
@@ -226,18 +236,41 @@
     },
     "QuotaSettings": {
       "title": "QuotaSettings",
-      "description": "User message rate-limiting & quota configuration (config/quotaSettings).",
+      "description": "User message rate-limiting & dual daily/monthly quota configuration (config/quotaSettings).",
       "type": "object",
       "properties": {
         "enforced": { "type": "boolean" },
-        "limitScope": { "type": "string", "enum": ["daily", "hourly", "session"] },
+        "limitScope": { "type": "string", "enum": ["daily", "monthly", "hourly", "session"] },
         "freeLimit": { "type": "number" },
         "proLimit": { "type": "number" },
         "ultraLimit": { "type": "number" },
+        "freeDailyLimit": { "type": "number" },
+        "freeMonthlyLimit": { "type": "number" },
+        "proMonthlyLimit": { "type": "number" },
+        "ultraMonthlyLimit": { "type": "number" },
         "updatedBy": { "type": "string", "maxLength": 160 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["enforced", "limitScope", "freeLimit", "proLimit", "ultraLimit", "updatedBy", "updatedAt"]
+    },
+    "SubscriptionHistoryEvent": {
+      "title": "SubscriptionHistoryEvent",
+      "description": "Immutable subscription activation, renewal, upgrade, downgrade, expiry, and payment audit event per user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "plan": { "type": "string", "enum": ["free", "pro", "ultra"] },
+        "previousPlan": { "type": "string", "enum": ["free", "pro", "ultra"] },
+        "action": { "type": "string", "enum": ["activated", "renewed", "upgraded", "downgraded", "expired_to_free", "payment_submitted", "payment_rejected"] },
+        "amountInr": { "type": "number" },
+        "paymentRef": { "type": "string", "maxLength": 128 },
+        "utrNumber": { "type": "string", "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 300 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "expiresAt": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "plan", "action", "amountInr", "createdAt"]
     },
     "AppMasterSwitches": {
       "title": "AppMasterSwitches",
@@ -252,13 +285,16 @@
     },
     "BroadcastAlert": {
       "title": "BroadcastAlert",
-      "description": "Global broadcast notification banner displayed to all app users (config/broadcastAlert).",
+      "description": "Global broadcast notification banner displayed to app users (config/broadcastAlert).",
       "type": "object",
       "properties": {
         "active": { "type": "boolean" },
         "title": { "type": "string", "maxLength": 120 },
         "message": { "type": "string", "maxLength": 500 },
         "severity": { "type": "string", "enum": ["info", "warning", "promo"] },
+        "audience": { "type": "string", "enum": ["all", "free", "paid", "pro", "ultra"] },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
         "updatedBy": { "type": "string", "maxLength": 160 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -276,6 +312,7 @@
         "codeVault": { "type": "boolean" },
         "mediaVault": { "type": "boolean" },
         "autoHisab": { "type": "boolean" },
+        "lastActionReason": { "type": "string", "maxLength": 300 },
         "updatedBy": { "type": "string", "maxLength": 160 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -290,6 +327,9 @@
         "systemPromptOverride": { "type": "string", "maxLength": 2000 },
         "responseLength": { "type": "string", "enum": ["concise", "balanced", "detailed"] },
         "enforceLanguage": { "type": "string", "enum": ["auto", "en-IN", "hi-IN", "hinglish"] },
+        "hindiVoiceEnabled": { "type": "boolean" },
+        "statusAnnouncementsEnabled": { "type": "boolean" },
+        "customErrorMessage": { "type": "string", "maxLength": 400 },
         "updatedBy": { "type": "string", "maxLength": 160 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -307,6 +347,9 @@
         "imageStoragePath": { "type": "string", "maxLength": 500 },
         "ctaLabel": { "type": "string", "maxLength": 60 },
         "ctaUrl": { "type": "string", "maxLength": 500 },
+        "audience": { "type": "string", "enum": ["all", "free", "paid", "pro", "ultra"] },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
         "updatedBy": { "type": "string", "maxLength": 160 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -321,6 +364,8 @@
         "discountPercent": { "type": "number" },
         "applicablePlans": { "type": "string", "enum": ["all", "pro", "ultra"] },
         "validUntil": { "type": "string", "maxLength": 20 },
+        "maxRedemptions": { "type": "number" },
+        "redemptionsCount": { "type": "number" },
         "active": { "type": "boolean" },
         "createdBy": { "type": "string", "maxLength": 160 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -333,7 +378,7 @@
       "description": "Chronological audit trail of critical Super Admin actions.",
       "type": "object",
       "properties": {
-        "category": { "type": "string", "enum": ["pricing", "payment", "quota", "user", "broadcast", "apps", "promo", "features", "tone", "wallet", "roles", "keys", "popup", "export", "security"] },
+        "category": { "type": "string", "enum": ["pricing", "payment", "quota", "user", "broadcast", "apps", "promo", "features", "tone", "wallet", "roles", "keys", "popup", "export", "security", "sessions", "health"] },
         "action": { "type": "string", "maxLength": 120 },
         "details": { "type": "string", "maxLength": 500 },
         "targetId": { "type": "string", "maxLength": 160 },
@@ -355,6 +400,10 @@
         "ipAddress": { "type": "string", "maxLength": 64 },
         "currentAction": { "type": "string", "maxLength": 160 },
         "activePlan": { "type": "string", "enum": ["free", "pro", "ultra"] },
+        "startedAt": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "idle", "terminated"] },
+        "terminatedAt": { "type": "number" },
+        "terminatedBy": { "type": "string", "maxLength": 160 },
         "lastActiveAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "userName", "deviceType", "platform", "ipAddress", "currentAction", "activePlan", "lastActiveAt"]
@@ -397,7 +446,7 @@
       "type": "object",
       "properties": {
         "email": { "type": "string", "maxLength": 160 },
-        "role": { "type": "string", "enum": ["super_admin", "support_admin", "finance_admin"] },
+        "role": { "type": "string", "enum": ["super_admin", "admin", "support_admin", "finance_admin", "readonly_admin"] },
         "label": { "type": "string", "maxLength": 100 },
         "active": { "type": "boolean" },
         "addedBy": { "type": "string", "maxLength": 160 },
@@ -421,10 +470,10 @@
     },
     "GeminiKeyVaultBackup": {
       "title": "GeminiKeyVaultBackup",
-      "description": "Founder-only AES-256-GCM encrypted backup blob of server Gemini API Key Vault slots (never contains plaintext keys).",
+      "description": "Founder-only AES-256-GCM encrypted backup blob of Gemini API Key Vault slots (adminVault/geminiKeys & adminVault/clientVault fallback; never contains plaintext keys).",
       "type": "object",
       "properties": {
-        "encryptedPayload": { "type": "string", "maxLength": 50000 },
+        "encryptedPayload": { "type": "string", "maxLength": 400000 },
         "slotCount": { "type": "number" },
         "activeSlotId": { "type": "string", "maxLength": 120 },
         "updatedBy": { "type": "string", "maxLength": 160 },
@@ -501,6 +550,10 @@
     "/users/{userId}/payments/{paymentId}": {
       "schema": { "$ref": "#/entities/PaymentRecord" },
       "description": "Direct UPI & QR Code payment records."
+    },
+    "/users/{userId}/subscriptionHistory/{eventId}": {
+      "schema": { "$ref": "#/entities/SubscriptionHistoryEvent" },
+      "description": "User subscription lifecycle audit events (activation, renewal, upgrade, downgrade, expiry)."
     },
     "/users/{userId}/callLogs/{callId}": {
       "schema": { "$ref": "#/entities/CallLog" },

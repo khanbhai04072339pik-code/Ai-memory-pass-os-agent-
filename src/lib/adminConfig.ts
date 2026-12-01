@@ -24,8 +24,8 @@ export function isSuperAdminUser(
 export const DEFAULT_PAYMENT_SETTINGS: PaymentSettingsConfig = {
   upiVpa: '9580065311@ptyes',
   merchantName: 'Zeeshan',
-  proPriceInr: 299,
-  ultraPriceInr: 399,
+  proPriceInr: 399,
+  ultraPriceInr: 599,
   paymentsEnabled: true,
   qrMode: 'dynamic',
   customQrUrl: '',
@@ -35,20 +35,24 @@ export const DEFAULT_PAYMENT_SETTINGS: PaymentSettingsConfig = {
 };
 
 export const DEFAULT_PRICING_SETTINGS: PricingSettingsConfig = {
-  proPriceInr: 299,
-  ultraPriceInr: 399,
-  proSubtitle: 'Fast autonomous actions & Firebase Storage vaults',
-  ultraSubtitle: 'Maximum reasoning depth & full OS agent priority',
+  proPriceInr: 399,
+  ultraPriceInr: 599,
+  proSubtitle: '100 AI messages/month with expanded automation & Hindi voice status',
+  ultraSubtitle: '250 AI messages/month with priority processing & full agent capacity',
   updatedBy: SUPER_ADMIN_EMAIL,
   updatedAt: 0,
 };
 
 export const DEFAULT_QUOTA_SETTINGS: QuotaSettingsConfig = {
-  enforced: false,
+  enforced: true,
   limitScope: 'daily',
   freeLimit: 10,
-  proLimit: 50,
+  proLimit: 100,
   ultraLimit: 250,
+  freeDailyLimit: 10,
+  freeMonthlyLimit: 100,
+  proMonthlyLimit: 100,
+  ultraMonthlyLimit: 250,
   updatedBy: SUPER_ADMIN_EMAIL,
   updatedAt: 0,
 };
@@ -64,6 +68,9 @@ export const DEFAULT_BROADCAST_ALERT: BroadcastAlertConfig = {
   title: '',
   message: '',
   severity: 'info',
+  audience: 'all',
+  startDate: '',
+  endDate: '',
   updatedBy: SUPER_ADMIN_EMAIL,
   updatedAt: 0,
 };
@@ -76,6 +83,7 @@ export const DEFAULT_FEATURE_KILL_SWITCH: FeatureKillSwitchConfig = {
   codeVault: true,
   mediaVault: true,
   autoHisab: true,
+  lastActionReason: '',
   updatedBy: SUPER_ADMIN_EMAIL,
   updatedAt: 0,
 };
@@ -94,6 +102,9 @@ export const DEFAULT_AI_BEHAVIOR_SETTINGS: AiBehaviorSettingsConfig = {
   systemPromptOverride: '',
   responseLength: 'balanced',
   enforceLanguage: 'auto',
+  hindiVoiceEnabled: true,
+  statusAnnouncementsEnabled: true,
+  customErrorMessage: '',
   updatedBy: SUPER_ADMIN_EMAIL,
   updatedAt: 0,
 };
@@ -106,6 +117,9 @@ export const DEFAULT_POPUP_BANNER: PopupBannerConfig = {
   imageStoragePath: '',
   ctaLabel: '',
   ctaUrl: '',
+  audience: 'all',
+  startDate: '',
+  endDate: '',
   updatedBy: SUPER_ADMIN_EMAIL,
   updatedAt: 0,
 };

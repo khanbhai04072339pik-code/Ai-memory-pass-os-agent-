@@ -40,6 +40,10 @@ export function downloadUsersCsv(users: UserProfile[]): void {
     'Phone',
     'Auth Provider',
     'Active Plan',
+    'Subscription Status',
+    'Subscription Expires At',
+    'Daily Messages Used',
+    'Monthly Messages Used',
     'Active Model',
     'Suspended',
     'Total Tokens Used',
@@ -48,25 +52,37 @@ export function downloadUsersCsv(users: UserProfile[]): void {
     'Wallet Token Bonus',
     'Joined At',
   ];
-  const rows = users.map((u) => {
+  const safeUsers = Array.isArray(users) ? users : [];
+  const rows = safeUsers.map((u) => {
     const remainingCredits = Math.max(
       0,
-      (u.walletMessageCredits ?? 0) - (u.walletMessagesConsumed ?? 0)
+      Number(u?.walletMessageCredits ?? 0) - Number(u?.walletMessagesConsumed ?? 0)
     );
+    const plan = u?.activePlan || 'free';
+    const expiresLabel =
+      plan === 'free'
+        ? 'No Expiry'
+        : u?.subscriptionExpiresAt
+          ? new Date(u.subscriptionExpiresAt).toISOString()
+          : '—';
     return [
-      u.uid,
-      u.name,
-      u.email || '',
-      u.phone || '',
-      u.authProvider,
-      u.activePlan.toUpperCase(),
-      u.activeModel,
-      u.isSuspended ? 'YES' : 'NO',
-      u.totalTokensUsed ?? 0,
-      (u.estimatedTokenCostInr ?? 0).toFixed(4),
+      u?.uid || '',
+      u?.name || '',
+      u?.email || '',
+      u?.phone || '',
+      u?.authProvider || 'password',
+      plan.toUpperCase(),
+      (u?.subscriptionStatus || 'active').toUpperCase(),
+      expiresLabel,
+      u?.dailyMessagesUsed ?? 0,
+      u?.monthlyMessagesUsed ?? 0,
+      u?.activeModel || '',
+      u?.isSuspended ? 'YES' : 'NO',
+      u?.totalTokensUsed ?? 0,
+      Number(u?.estimatedTokenCostInr ?? 0).toFixed(4),
       remainingCredits,
-      u.walletTokenBonus ?? 0,
-      new Date(u.createdAt).toISOString(),
+      u?.walletTokenBonus ?? 0,
+      new Date(Number(u?.createdAt || Date.now())).toISOString(),
     ];
   });
   triggerCsvDownload(`ai_memory_pass_users_${todayStamp()}.csv`, headers, rows);
@@ -89,28 +105,30 @@ export function downloadPaymentsCsv(requests: PaymentVerificationRequest[]): voi
     'Admin Note',
     'Created At',
   ];
-  const rows = requests.map((r) => [
-    r.id,
-    r.userName,
-    r.userEmail,
-    r.uid,
-    r.currentPlan.toUpperCase(),
-    r.requestedPlan.toUpperCase(),
-    r.amountInr,
-    r.utrNumber || '',
-    r.transactionRef,
-    r.promoCode || '',
-    r.discountPercent ?? 0,
-    r.status.toUpperCase(),
-    r.adminNote || '',
-    new Date(r.createdAt).toISOString(),
+  const safeRequests = Array.isArray(requests) ? requests : [];
+  const rows = safeRequests.map((r) => [
+    r?.id || '',
+    r?.userName || '',
+    r?.userEmail || '',
+    r?.uid || '',
+    (r?.currentPlan || 'free').toUpperCase(),
+    (r?.requestedPlan || 'pro').toUpperCase(),
+    r?.amountInr ?? 0,
+    r?.utrNumber || '',
+    r?.transactionRef || '',
+    r?.promoCode || '',
+    r?.discountPercent ?? 0,
+    (r?.status || 'pending').toUpperCase(),
+    r?.adminNote || '',
+    new Date(Number(r?.createdAt || Date.now())).toISOString(),
   ]);
   triggerCsvDownload(`ai_memory_pass_payments_utr_${todayStamp()}.csv`, headers, rows);
 }
 
 export function downloadTokenLeaderboardCsv(users: UserProfile[]): void {
-  const ranked = [...users].sort(
-    (a, b) => (b.totalTokensUsed ?? 0) - (a.totalTokensUsed ?? 0)
+  const safeUsers = Array.isArray(users) ? users : [];
+  const ranked = [...safeUsers].sort(
+    (a, b) => Number(b?.totalTokensUsed ?? 0) - Number(a?.totalTokensUsed ?? 0)
   );
   const headers = [
     'Rank',
@@ -125,14 +143,14 @@ export function downloadTokenLeaderboardCsv(users: UserProfile[]): void {
   ];
   const rows = ranked.map((u, idx) => [
     idx + 1,
-    u.name,
-    u.email || u.phone || u.uid,
-    u.activePlan.toUpperCase(),
-    u.totalPromptTokens ?? 0,
-    u.totalCompletionTokens ?? 0,
-    u.totalTokensUsed ?? 0,
-    (u.estimatedTokenCostInr ?? 0).toFixed(4),
-    u.walletTokenBonus ?? 0,
+    u?.name || '',
+    u?.email || u?.phone || u?.uid || '',
+    (u?.activePlan || 'free').toUpperCase(),
+    u?.totalPromptTokens ?? 0,
+    u?.totalCompletionTokens ?? 0,
+    u?.totalTokensUsed ?? 0,
+    Number(u?.estimatedTokenCostInr ?? 0).toFixed(4),
+    u?.walletTokenBonus ?? 0,
   ]);
   triggerCsvDownload(
     `ai_memory_pass_token_leaderboard_${todayStamp()}.csv`,

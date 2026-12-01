@@ -23,7 +23,14 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
+
+      - name: Cache npm downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-${{ hashFiles('package.json', 'package-lock.json', 'bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-npm-
 
       - name: Setup Java 21 (required by Capacitor Android)
         uses: actions/setup-java@v4
@@ -34,13 +41,29 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install npm dependencies
-        run: npm ci
-
-      - name: Build Web Bundle & Sync Capacitor Android
-        env:
-          VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || 'https://ais-pre-hzejlesa4udnonx7uki6a3-218813942852.asia-east1.run.app' }}
+      - name: Ensure Android SDK Platform 36 & Build Tools
         run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Setup Gradle Cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Node dependencies
+        env:
+          npm_config_legacy_peer_deps: 'true'
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: TypeScript Verification & Web Build + Capacitor Android Sync
+        env:
+          VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || vars.VITE_API_BASE_URL || 'https://ais-pre-hzejlesa4udnonx7uki6a3-218813942852.asia-east1.run.app' }}
+        run: |
+          npm run lint
           npm run build
           npx cap sync android
 
@@ -48,11 +71,13 @@ jobs:
         run: |
           chmod +x android/gradlew
           cd android
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --stacktrace
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload AI Memory Pass APK
         uses: actions/upload-artifact@v4
         with:
           name: AI-Memory-Pass-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
           retention-days: 30

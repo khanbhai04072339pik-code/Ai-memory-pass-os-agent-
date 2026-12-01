@@ -2,11 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
+  AlarmClock,
   AlertCircle,
   ArrowUp,
   ArrowUpRight,
   AudioLines,
   BookmarkCheck,
+  Camera,
   Check,
   CheckCircle2,
   Code2,
@@ -20,6 +22,7 @@ import {
   Maximize2,
   Mic,
   MicOff,
+  PhoneIncoming,
   Play,
   Plus,
   RotateCcw,
@@ -29,11 +32,13 @@ import {
   Square,
   Volume2,
   VolumeX,
+  WalletCards,
   X,
   XCircle,
 } from 'lucide-react';
 import { cleanTextForSpeech } from '../lib/voiceRegistry';
-import { fetchWithFirebaseAuth } from '../lib/apiClient';
+import { fetchWithFirebaseAuth, safeParseJsonResponse } from '../lib/apiClient';
+import { RobotMascot } from './RobotMascot';
 import type {
   AgentAction,
   ChatImageAttachment,
@@ -42,6 +47,7 @@ import type {
   DeliveredAppArtifact,
   FeatureKillSwitchConfig,
   GeneratedChatImage,
+  PlanTier,
   ProcessingStep,
   QuotaExceededError,
   StreamingReplyState,
@@ -57,11 +63,17 @@ interface ChatCanvasProps {
   onChangeComposerMode: (mode: ComposerMode) => void;
   voiceLanguage: 'en-IN' | 'hi-IN' | 'hinglish';
   preferredVoice?: string;
+  userName?: string;
+  currentPlan?: PlanTier;
+  quotaRemainingLabel?: string;
   featureKillSwitch?: FeatureKillSwitchConfig;
   quotaError?: QuotaExceededError | null;
   onDismissQuotaError?: () => void;
   onOpenUpgrade?: () => void;
   onOpenAppControl?: () => void;
+  onOpenHisabNotes?: () => void;
+  onOpenCallShield?: () => void;
+  onOpenVoiceAlarms?: () => void;
   onOpenLiveVoice?: () => void;
   onSendMessage: (
     text: string,
@@ -120,13 +132,13 @@ const CodeBlockWithCopy: React.FC<{
   };
 
   return (
-    <div className="my-3 rounded-xl overflow-hidden border border-black/[0.08] dark:border-white/[0.1] bg-[#f7f7f8] dark:bg-[#0d0d0d] text-[#0d0d0d] dark:text-[#ececec]">
-      <div className="flex items-center justify-between px-3.5 py-2 bg-[#ececec] dark:bg-[#2f2f2f] text-[11px] font-mono text-[#5d5d5d] dark:text-[#b4b4b4]">
+    <div className="my-3 rounded-xl overflow-hidden border border-slate-200 dark:border-blue-400/20 bg-slate-50 dark:bg-[#060a17] text-slate-900 dark:text-slate-100">
+      <div className="flex items-center justify-between px-3.5 py-2 bg-slate-100 dark:bg-[#0d1631] border-b border-slate-200 dark:border-blue-400/15 text-[11px] font-mono text-slate-600 dark:text-cyan-300">
         <span>{language || 'code'}</span>
         <button
           type="button"
           onClick={() => void handleCopy()}
-          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md hover:bg-black/[0.06] dark:hover:bg-white/[0.1] text-[#374151] dark:text-[#ececec] transition-colors cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md hover:bg-black/[0.06] dark:hover:bg-white/[0.1] text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
         >
           {copied ? (
             <>
@@ -169,14 +181,14 @@ const GeneratedImageCard: React.FC<{
 
   if (failed) {
     return (
-      <div className="rounded-2xl border border-black/[0.08] dark:border-white/[0.1] bg-[#f4f4f4] dark:bg-[#2f2f2f] p-4 text-xs text-[#6e6e80] dark:text-[#b4b4b4]">
+      <div className="rounded-2xl cosmic-card p-4 text-xs text-slate-500 dark:text-slate-400">
         Image could not be rendered: {image.prompt}
       </div>
     );
   }
 
   return (
-    <div className="group relative max-w-md rounded-2xl overflow-hidden border border-black/[0.08] dark:border-white/[0.1] bg-[#f4f4f4] dark:bg-[#171717]">
+    <div className="group relative max-w-md rounded-2xl overflow-hidden cosmic-card cosmic-card-glow">
       <button
         type="button"
         onClick={() => onZoom(image)}
@@ -191,8 +203,8 @@ const GeneratedImageCard: React.FC<{
         />
       </button>
 
-      <div className="flex items-center justify-between gap-2 px-3 py-2 bg-white/95 dark:bg-[#2a2a2a]/95 border-t border-black/[0.06] dark:border-white/[0.08]">
-        <span className="text-[11px] text-[#5d5d5d] dark:text-[#b4b4b4] truncate">
+      <div className="flex items-center justify-between gap-2 px-3 py-2 cosmic-glass border-t border-slate-200 dark:border-blue-400/15">
+        <span className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
           {image.prompt}
         </span>
 
@@ -201,7 +213,7 @@ const GeneratedImageCard: React.FC<{
             type="button"
             onClick={() => onZoom(image)}
             aria-label="Expand image"
-            className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-[#5d5d5d] dark:text-[#b4b4b4] hover:text-[#0d0d0d] dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
+            className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-slate-500 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
           >
             <Maximize2 className="w-3.5 h-3.5" />
           </button>
@@ -209,7 +221,7 @@ const GeneratedImageCard: React.FC<{
             type="button"
             onClick={handleDownload}
             aria-label="Download image"
-            className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-[#5d5d5d] dark:text-[#b4b4b4] hover:text-[#0d0d0d] dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
+            className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-slate-500 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
           </button>
@@ -396,11 +408,17 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   onChangeComposerMode,
   voiceLanguage,
   preferredVoice,
+  userName,
+  currentPlan = 'free',
+  quotaRemainingLabel,
   featureKillSwitch,
   quotaError = null,
   onDismissQuotaError,
   onOpenUpgrade,
   onOpenAppControl,
+  onOpenHisabNotes,
+  onOpenCallShield,
+  onOpenVoiceAlarms,
   onOpenLiveVoice,
   onSendMessage,
   onStopGenerating,
@@ -432,6 +450,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   const userPinnedToBottomRef = useRef<boolean>(true);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
   const plusMenuRef = useRef<HTMLDivElement>(null);
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
@@ -567,10 +586,15 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
           voiceId: preferredVoice,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.audioBase64) {
-        throw new Error(data.error || 'TTS failed');
+      const parsed = await safeParseJsonResponse<{
+        audioBase64?: string;
+        mimeType?: string;
+        error?: string;
+      }>(res, '/api/tts');
+      if (!parsed.ok || !parsed.data?.audioBase64) {
+        throw new Error(parsed.errorMessage || 'TTS failed');
       }
+      const data = parsed.data;
 
       const audio = new Audio(
         `data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`
@@ -673,8 +697,14 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               voiceLanguage,
             }),
           });
-          const data = await resp.json();
-          if (!resp.ok) throw new Error(data.error || 'Transcription failed');
+          const parsed = await safeParseJsonResponse<{
+            transcript?: string;
+            error?: string;
+          }>(resp, '/api/transcribe');
+          if (!parsed.ok || !parsed.data) {
+            throw new Error(parsed.errorMessage || 'Transcription failed');
+          }
+          const data = parsed.data;
           if (data.transcript) {
             appendDictationToInput(String(data.transcript));
             textareaRef.current?.focus();
@@ -821,26 +851,149 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
     !isThinking &&
     !isTranscribing;
 
+  const firstName = userName?.trim().split(/\s+/)[0] || '';
+  const planBadgeText =
+    currentPlan === 'ultra' ? 'Ultra Pro' : currentPlan === 'pro' ? 'Pro' : 'Free';
+
   return (
-    <div className="flex-1 flex flex-col min-h-0 w-full bg-white dark:bg-[#212121] text-[#0d0d0d] dark:text-[#ececec] transition-colors">
+    <div className="flex-1 flex flex-col min-h-0 w-full bg-transparent text-slate-900 dark:text-slate-100 transition-colors">
       {/* Main Scrollable Thread */}
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
         className="flex-1 overflow-y-auto px-4 sm:px-6"
       >
-        <div className="max-w-3xl mx-auto w-full py-6 min-h-full flex flex-col">
+        <div className="max-w-3xl mx-auto w-full py-5 sm:py-6 min-h-full flex flex-col">
           {messages.length === 0 && !isThinking && !hasStreamingText ? (
-            /* Pure ChatGPT Minimal Welcome Screen */
-            <div className="my-auto py-8 flex flex-col items-center text-center">
+            /* Cosmic Home Dashboard & Welcome Screen */
+            <div className="my-auto py-4 flex flex-col items-center text-center">
+              <RobotMascot variant="hero" className="mb-3" />
+
               <h2
-                className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[#0d0d0d] dark:text-[#ececec]"
+                className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white"
                 style={{ textWrap: 'balance' }}
               >
-                What can I help with?
+                {firstName ? `Hello, ${firstName}` : 'Ready when you are'}
               </h2>
+              <p className="mt-1.5 text-xs sm:text-sm text-slate-500 dark:text-slate-300 max-w-md">
+                Ask anything, generate images, track Auto-Hisab, or automate 58 daily Android &amp; web apps.
+              </p>
 
-              <div className="mt-7 grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full max-w-xl text-left">
+              {/* Live Status Strip */}
+              <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2 text-[11px] font-mono tabular-nums">
+                <span className="px-2.5 py-1 rounded-lg cosmic-card text-slate-600 dark:text-cyan-300">
+                  Voice: {voiceLanguage}
+                </span>
+                <span className="px-2.5 py-1 rounded-lg cosmic-card text-slate-600 dark:text-slate-200">
+                  Plan: {planBadgeText}
+                </span>
+                {quotaRemainingLabel && (
+                  <span className="px-2.5 py-1 rounded-lg cosmic-card text-emerald-700 dark:text-emerald-300">
+                    Quota: {quotaRemainingLabel}
+                  </span>
+                )}
+              </div>
+
+              {/* Compact Upgrade Strip for Free / Pro */}
+              {currentPlan !== 'ultra' && onOpenUpgrade && (
+                <button
+                  type="button"
+                  onClick={onOpenUpgrade}
+                  className="mt-4 w-full max-w-xl rounded-2xl cosmic-card cosmic-gold-glow px-4 py-2.5 flex items-center justify-between gap-3 text-left hover:brightness-105 transition-all cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Crown className="w-4 h-4 text-amber-500 shrink-0" />
+                    <p className="text-xs text-slate-700 dark:text-slate-200 truncate">
+                      <span className="font-semibold text-amber-700 dark:text-amber-300">
+                        {currentPlan === 'free' ? 'Unlock Pro (₹399) & Ultra Pro (₹599)' : 'Upgrade to Ultra Pro (₹599/mo)'}
+                      </span>{' '}
+                      · Direct UPI &amp; instant quota boost
+                    </p>
+                  </div>
+                  <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 shrink-0">
+                    View Plans →
+                  </span>
+                </button>
+              )}
+
+              {/* 4 Quick Action Cards */}
+              <div className="mt-5 grid grid-cols-2 sm:grid-cols-4 gap-2.5 w-full max-w-xl text-left">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeComposerMode(composerMode === 'image' ? 'chat' : 'image');
+                    textareaRef.current?.focus();
+                  }}
+                  className="min-h-[76px] p-3 rounded-2xl cosmic-card hover:border-cyan-400/50 transition-all cursor-pointer flex flex-col justify-between"
+                >
+                  <ImagePlus className="w-4 h-4 text-cyan-500" />
+                  <div className="mt-2">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-white leading-tight">
+                      Create Image
+                    </p>
+                    <p className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                      AI Studio Art
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onOpenAppControl?.()}
+                  className="min-h-[76px] p-3 rounded-2xl cosmic-card hover:border-cyan-400/50 transition-all cursor-pointer flex flex-col justify-between"
+                >
+                  <Smartphone className="w-4 h-4 text-blue-500" />
+                  <div className="mt-2">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-white leading-tight">
+                      58-App Hub
+                    </p>
+                    <p className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                      OS Automation
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onOpenHisabNotes?.()}
+                  className="min-h-[76px] p-3 rounded-2xl cosmic-card hover:border-cyan-400/50 transition-all cursor-pointer flex flex-col justify-between"
+                >
+                  <WalletCards className="w-4 h-4 text-emerald-500" />
+                  <div className="mt-2">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-white leading-tight">
+                      Hisab &amp; Notes
+                    </p>
+                    <p className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                      ₹ Ledger Vault
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenVoiceAlarms ? onOpenVoiceAlarms() : onOpenCallShield?.()
+                  }
+                  className="min-h-[76px] p-3 rounded-2xl cosmic-card hover:border-cyan-400/50 transition-all cursor-pointer flex flex-col justify-between"
+                >
+                  {onOpenVoiceAlarms ? (
+                    <AlarmClock className="w-4 h-4 text-amber-500" />
+                  ) : (
+                    <PhoneIncoming className="w-4 h-4 text-rose-500" />
+                  )}
+                  <div className="mt-2">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-white leading-tight">
+                      {onOpenVoiceAlarms ? 'Voice Alarms' : 'Call Shield'}
+                    </p>
+                    <p className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                      Proactive Alerts
+                    </p>
+                  </div>
+                </button>
+              </div>
+
+              {/* 4 Sample Prompt Chips */}
+              <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-xl text-left">
                 {[
                   {
                     label: 'Create an image of a futuristic car in Mumbai',
@@ -865,7 +1018,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     onClick={() =>
                       void onSendMessage(item.label, { mode: item.mode })
                     }
-                    className="min-h-[46px] px-4 py-3 rounded-2xl bg-[#f9f9f9] dark:bg-[#2a2a2a] hover:bg-[#f0f0f0] dark:hover:bg-[#333333] border border-black/[0.06] dark:border-white/[0.08] text-[13.5px] text-[#374151] dark:text-[#d1d5db] transition-colors cursor-pointer truncate"
+                    className="min-h-[44px] px-3.5 py-2.5 rounded-xl cosmic-card hover:border-cyan-400/50 text-[13px] text-slate-700 dark:text-slate-200 transition-all cursor-pointer truncate"
                   >
                     {item.label}
                   </button>
@@ -873,7 +1026,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               </div>
             </div>
           ) : (
-            <div className="space-y-7 pb-4">
+            <div className="space-y-6 pb-4">
               {messages.map((msg, idx) => {
                 const isUser = msg.role === 'user';
                 const isThisSpeaking = speakingMsgId === msg.id;
@@ -893,18 +1046,16 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                           <img
                             src={msg.attachedImage.dataUrl}
                             alt={msg.attachedImage.name || 'Uploaded photo'}
-                            className="max-h-56 w-auto rounded-2xl border border-black/[0.08] dark:border-white/[0.1] object-cover"
+                            className="max-h-56 w-auto rounded-2xl border border-slate-200 dark:border-blue-400/20 object-cover"
                           />
                         )}
-                        <div className="rounded-3xl bg-[#f4f4f4] dark:bg-[#2f2f2f] px-4 py-2.5 text-[15px] text-[#0d0d0d] dark:text-[#ececec] leading-relaxed whitespace-pre-wrap">
+                        <div className="rounded-3xl rounded-br-md bg-gradient-to-br from-blue-600 to-indigo-600 px-4 py-2.5 text-[15px] text-white leading-relaxed whitespace-pre-wrap shadow-[0_4px_16px_rgba(37,99,235,0.28)]">
                           {msg.content}
                         </div>
                       </div>
                     ) : (
-                      <div className="w-full flex items-start gap-3.5">
-                        <div className="w-7 h-7 rounded-full border border-black/[0.1] dark:border-white/[0.14] bg-white dark:bg-[#171717] flex items-center justify-center shrink-0 mt-0.5">
-                          <ShieldCheck className="w-3.5 h-3.5 text-[#0d0d0d] dark:text-[#ececec]" />
-                        </div>
+                      <div className="w-full flex items-start gap-3">
+                        <RobotMascot variant="avatar" className="w-7 h-7 shrink-0 mt-0.5" />
 
                         <div className="flex-1 min-w-0 space-y-2.5">
                           {msg.generatedImage && (
@@ -921,8 +1072,8 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                             onZoomImage={setZoomedImage}
                           />
 
-                          {/* Minimal ChatGPT Action Icons Below Reply */}
-                          <div className="flex items-center gap-1 pt-0.5 text-[#6e6e80] dark:text-[#9b9b9b]">
+                          {/* Action Icons Below Reply */}
+                          <div className="flex items-center gap-1 pt-0.5 text-slate-500 dark:text-slate-400">
                             <button
                               type="button"
                               onClick={async () => {
@@ -936,7 +1087,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                               }}
                               aria-label="Copy response"
                               title="Copy"
-                              className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg hover:text-[#0d0d0d] dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+                              className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg hover:text-slate-900 dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
                             >
                               {copiedMsgId === msg.id ? (
                                 <Check className="w-4 h-4 text-emerald-500" />
@@ -950,7 +1101,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                               onClick={() => void speakMessage(msg.id, msg.content)}
                               aria-label={isThisSpeaking ? 'Stop reading' : 'Read aloud'}
                               title={isThisSpeaking ? 'Stop' : 'Read aloud'}
-                              className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg hover:text-[#0d0d0d] dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+                              className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg hover:text-slate-900 dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
                             >
                               {isThisLoadingTts ? (
                                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -967,7 +1118,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                                 onClick={() => handleRegenerate(idx)}
                                 aria-label="Regenerate response"
                                 title="Regenerate"
-                                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg hover:text-[#0d0d0d] dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+                                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg hover:text-slate-900 dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
                               >
                                 <RotateCcw className="w-4 h-4" />
                               </button>
@@ -975,15 +1126,15 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                           </div>
 
                           {msg.memorySaved && (
-                            <div className="rounded-xl bg-[#f9f9f9] dark:bg-[#2a2a2a] border border-black/[0.07] dark:border-white/[0.08] px-3.5 py-2.5 flex items-center justify-between gap-3">
+                            <div className="rounded-xl cosmic-card px-3.5 py-2.5 flex items-center justify-between gap-3">
                               <div className="flex items-center gap-2 min-w-0">
                                 <BookmarkCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-                                <p className="text-xs text-[#374151] dark:text-[#ececec] truncate">
+                                <p className="text-xs text-slate-700 dark:text-slate-200 truncate">
                                   Saved ({msg.memorySaved.kind}): {msg.memorySaved.title}
                                 </p>
                               </div>
                               {typeof msg.memorySaved.amount === 'number' && (
-                                <span className="font-mono tabular-nums text-xs font-semibold text-[#0d0d0d] dark:text-white shrink-0">
+                                <span className="font-mono tabular-nums text-xs font-semibold text-slate-900 dark:text-white shrink-0">
                                   ₹{msg.memorySaved.amount.toLocaleString('en-IN')}
                                 </span>
                               )}
@@ -991,13 +1142,13 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                           )}
 
                           {msg.action && (
-                            <div className="rounded-2xl bg-[#f9f9f9] dark:bg-[#2a2a2a] border border-black/[0.08] dark:border-white/[0.08] p-4 space-y-3">
+                            <div className="rounded-2xl cosmic-card cosmic-card-glow p-4 space-y-3">
                               <div className="flex items-center justify-between gap-3">
                                 <div className="min-w-0">
-                                  <p className="text-xs text-[#6e6e80] dark:text-[#9b9b9b]">
+                                  <p className="text-xs text-slate-500 dark:text-cyan-400">
                                     {msg.action.app} · {msg.action.actionType}
                                   </p>
-                                  <p className="text-sm font-medium text-[#0d0d0d] dark:text-[#ececec] mt-0.5 truncate">
+                                  <p className="text-sm font-medium text-slate-900 dark:text-white mt-0.5 truncate">
                                     {msg.action.target}
                                   </p>
                                 </div>
@@ -1150,10 +1301,8 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               })}
 
               {(isThinking || (streamingReply && streamingReply.isStreaming)) && (
-                <div className="w-full flex items-start gap-3.5">
-                  <div className="w-7 h-7 rounded-full border border-black/[0.1] dark:border-white/[0.14] bg-white dark:bg-[#171717] flex items-center justify-center shrink-0 mt-0.5">
-                    <ShieldCheck className="w-3.5 h-3.5 text-[#0d0d0d] dark:text-[#ececec]" />
-                  </div>
+                <div className="w-full flex items-start gap-3">
+                  <RobotMascot variant="avatar" className="w-7 h-7 shrink-0 mt-0.5" />
 
                   <div className="flex-1 min-w-0 space-y-2.5">
                     {streamingReply?.generatedImage && (
@@ -1170,7 +1319,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                         onZoomImage={setZoomedImage}
                       />
                     ) : (
-                      <div className="flex items-center gap-2 pt-1 text-sm text-[#6e6e80] dark:text-[#9b9b9b]">
+                      <div className="flex items-center gap-2 pt-1 text-sm text-slate-600 dark:text-cyan-300">
                         <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                         <span>
                           {processingSteps[processingSteps.length - 1]?.label ||
@@ -1188,17 +1337,20 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
         </div>
       </div>
 
-      {/* ChatGPT-Style Floating Rounded-3xl Pill Composer */}
-      <div className="shrink-0 bg-white dark:bg-[#212121] px-3 sm:px-6 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] transition-colors">
+      {/* Cosmic Floating Pill Composer */}
+      <div className="shrink-0 bg-transparent px-3 sm:px-6 pt-1.5 pb-2.5 transition-colors">
         <div className="max-w-3xl mx-auto space-y-2">
           {quotaError && (
             <div className="rounded-2xl bg-amber-500/10 border border-amber-500/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
                 <p className="text-xs font-semibold text-amber-700 dark:text-amber-200">
-                  Message Limit Reached ({quotaError.used}/{quotaError.limit})
+                  {quotaError.scope === 'daily'
+                    ? `Daily Limit Reached (${quotaError.dailyUsed ?? quotaError.used}/${quotaError.dailyLimit ?? quotaError.limit})`
+                    : `Monthly Quota Reached (${quotaError.monthlyUsed ?? quotaError.used}/${quotaError.monthlyLimit ?? quotaError.limit})`}
                 </p>
                 <p className="text-xs text-amber-700/90 dark:text-amber-300/90 mt-0.5">
                   {quotaError.error}
+                  {quotaError.resetAt ? ` (Resets ${quotaError.resetAt})` : ''}
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
@@ -1212,7 +1364,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     className="min-h-[34px] px-3 py-1 rounded-xl bg-amber-400 text-slate-950 text-xs font-semibold flex items-center gap-1 cursor-pointer"
                   >
                     <Crown className="w-3.5 h-3.5" />
-                    <span>Upgrade</span>
+                    <span>{quotaError.activePlan === 'free' ? 'Upgrade' : 'Renew / Upgrade'}</span>
                   </button>
                 )}
                 {onDismissQuotaError && (
@@ -1236,29 +1388,37 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             onChange={(e) => void handleFileChange(e)}
             className="hidden"
           />
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={(e) => void handleFileChange(e)}
+            className="hidden"
+          />
 
           <form
             onSubmit={handleSubmit}
-            className="relative w-full rounded-3xl bg-[#f4f4f4] dark:bg-[#2f2f2f] border border-black/[0.06] dark:border-white/[0.08] shadow-sm px-2.5 py-2 transition-colors"
+            className="relative w-full rounded-3xl cosmic-glass border border-slate-200/90 dark:border-blue-400/25 focus-within:border-cyan-400/60 shadow-[0_8px_28px_rgba(3,8,28,0.16)] dark:shadow-[0_10px_34px_rgba(3,8,28,0.55)] px-2.5 py-2 transition-all"
           >
             {/* Active Attachment or Active Tool Indicator Inside Pill */}
             {(attachedImage || composerMode !== 'chat' || isTranscribing || voiceError) && (
               <div className="flex flex-wrap items-center gap-2 px-2 pb-2">
                 {attachedImage && (
-                  <div className="relative inline-flex items-center gap-2 rounded-xl bg-white dark:bg-[#212121] border border-black/[0.08] dark:border-white/[0.1] p-1 pr-2">
+                  <div className="relative inline-flex items-center gap-2 rounded-xl cosmic-card p-1 pr-2">
                     <img
                       src={attachedImage.dataUrl}
                       alt={attachedImage.name || 'Attachment'}
                       className="w-9 h-9 rounded-lg object-cover"
                     />
-                    <span className="text-xs text-[#374151] dark:text-[#ececec] max-w-[140px] truncate">
+                    <span className="text-xs text-slate-700 dark:text-slate-200 max-w-[140px] truncate">
                       {attachedImage.name || 'Image'}
                     </span>
                     <button
                       type="button"
                       onClick={() => setAttachedImage(null)}
                       aria-label="Remove attached image"
-                      className="w-5 h-5 rounded-full flex items-center justify-center text-[#6e6e80] hover:text-[#0d0d0d] dark:hover:text-white cursor-pointer"
+                      className="w-5 h-5 rounded-full flex items-center justify-center text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -1269,7 +1429,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   <button
                     type="button"
                     onClick={() => onChangeComposerMode('chat')}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#0d0d0d] dark:bg-white text-white dark:text-[#0d0d0d] text-xs font-medium cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 text-white text-xs font-medium cursor-pointer"
                   >
                     <ImagePlus className="w-3.5 h-3.5" />
                     <span>Create image</span>
@@ -1281,7 +1441,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   <button
                     type="button"
                     onClick={() => onChangeComposerMode('chat')}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#0d0d0d] dark:bg-white text-white dark:text-[#0d0d0d] text-xs font-medium cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-500 text-white text-xs font-medium cursor-pointer"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>Deep reasoning</span>
@@ -1290,7 +1450,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 )}
 
                 {isTranscribing && (
-                  <span className="text-xs text-[#6e6e80] dark:text-[#b4b4b4] flex items-center gap-1.5">
+                  <span className="text-xs text-slate-500 dark:text-cyan-300 flex items-center gap-1.5">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     <span>Transcribing voice…</span>
                   </span>
@@ -1312,7 +1472,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   onClick={() => setPlusMenuOpen((v) => !v)}
                   aria-label="Open attachments and tools"
                   aria-expanded={plusMenuOpen}
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full text-[#5d5d5d] dark:text-[#ececec] hover:bg-black/[0.06] dark:hover:bg-white/[0.1] transition-colors cursor-pointer"
+                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full text-slate-600 dark:text-slate-200 hover:bg-black/[0.06] dark:hover:bg-white/[0.1] transition-colors cursor-pointer"
                 >
                   <Plus
                     className={`w-5 h-5 transition-transform duration-150 ${
@@ -1322,17 +1482,29 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 </button>
 
                 {plusMenuOpen && (
-                  <div className="absolute left-0 bottom-full mb-3 w-60 rounded-2xl bg-white dark:bg-[#2f2f2f] border border-black/[0.08] dark:border-white/[0.1] shadow-2xl p-1.5 z-50 space-y-0.5">
+                  <div className="absolute left-0 bottom-full mb-3 w-64 rounded-2xl cosmic-card cosmic-card-glow p-1.5 z-50 space-y-0.5">
                     <button
                       type="button"
                       onClick={() => {
                         setPlusMenuOpen(false);
                         fileInputRef.current?.click();
                       }}
-                      className="w-full min-h-[40px] px-3 py-2 rounded-xl text-[13px] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center gap-2.5 cursor-pointer"
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl text-[13px] text-slate-900 dark:text-slate-100 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center gap-2.5 cursor-pointer"
                     >
-                      <ImageIcon className="w-4 h-4 text-[#5d5d5d] dark:text-[#b4b4b4]" />
+                      <ImageIcon className="w-4 h-4 text-blue-500 dark:text-cyan-400" />
                       <span>Upload photo</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlusMenuOpen(false);
+                        cameraInputRef.current?.click();
+                      }}
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl text-[13px] text-slate-900 dark:text-slate-100 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <Camera className="w-4 h-4 text-blue-500 dark:text-cyan-400" />
+                      <span>Capture camera photo</span>
                     </button>
 
                     <button
@@ -1343,10 +1515,10 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                           composerMode === 'image' ? 'chat' : 'image'
                         );
                       }}
-                      className="w-full min-h-[40px] px-3 py-2 rounded-xl text-[13px] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center justify-between gap-2 cursor-pointer"
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl text-[13px] text-slate-900 dark:text-slate-100 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center justify-between gap-2 cursor-pointer"
                     >
                       <span className="flex items-center gap-2.5">
-                        <ImagePlus className="w-4 h-4 text-[#5d5d5d] dark:text-[#b4b4b4]" />
+                        <ImagePlus className="w-4 h-4 text-blue-500 dark:text-cyan-400" />
                         <span>Create image</span>
                       </span>
                       {composerMode === 'image' && (
@@ -1362,10 +1534,10 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                           composerMode === 'deep' ? 'chat' : 'deep'
                         );
                       }}
-                      className="w-full min-h-[40px] px-3 py-2 rounded-xl text-[13px] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center justify-between gap-2 cursor-pointer"
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl text-[13px] text-slate-900 dark:text-slate-100 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center justify-between gap-2 cursor-pointer"
                     >
                       <span className="flex items-center gap-2.5">
-                        <Sparkles className="w-4 h-4 text-[#5d5d5d] dark:text-[#b4b4b4]" />
+                        <Sparkles className="w-4 h-4 text-violet-500 dark:text-violet-400" />
                         <span>Deep reasoning</span>
                       </span>
                       {composerMode === 'deep' && (
@@ -1380,9 +1552,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                           setPlusMenuOpen(false);
                           onOpenAppControl();
                         }}
-                        className="w-full min-h-[40px] px-3 py-2 rounded-xl text-[13px] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center gap-2.5 cursor-pointer"
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl text-[13px] text-slate-900 dark:text-slate-100 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center gap-2.5 cursor-pointer"
                       >
-                        <Smartphone className="w-4 h-4 text-[#5d5d5d] dark:text-[#b4b4b4]" />
+                        <Smartphone className="w-4 h-4 text-blue-500 dark:text-cyan-400" />
                         <span>58-App Actions</span>
                       </button>
                     )}
@@ -1395,9 +1567,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                           setPlusMenuOpen(false);
                           onOpenLiveVoice();
                         }}
-                        className="w-full min-h-[40px] px-3 py-2 rounded-xl text-[13px] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center gap-2.5 cursor-pointer disabled:opacity-45"
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl text-[13px] text-slate-900 dark:text-slate-100 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center gap-2.5 cursor-pointer disabled:opacity-45"
                       >
-                        <AudioLines className="w-4 h-4 text-[#5d5d5d] dark:text-[#b4b4b4]" />
+                        <AudioLines className="w-4 h-4 text-blue-500 dark:text-cyan-400" />
                         <span>Live voice mode</span>
                       </button>
                     )}
@@ -1409,13 +1581,13 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                         setAutoSpeak((v) => !v);
                         setPlusMenuOpen(false);
                       }}
-                      className="w-full min-h-[40px] px-3 py-2 rounded-xl text-[13px] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center justify-between gap-2 cursor-pointer"
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl text-[13px] text-slate-900 dark:text-slate-100 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center justify-between gap-2 cursor-pointer"
                     >
                       <span className="flex items-center gap-2.5">
                         {autoSpeak ? (
                           <Volume2 className="w-4 h-4 text-emerald-500" />
                         ) : (
-                          <VolumeX className="w-4 h-4 text-[#5d5d5d] dark:text-[#b4b4b4]" />
+                          <VolumeX className="w-4 h-4 text-slate-500 dark:text-slate-400" />
                         )}
                         <span>Auto-read replies</span>
                       </span>
@@ -1446,7 +1618,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                       ? 'Describe the image to generate…'
                       : 'Message AI Memory Pass'
                 }
-                className="flex-1 min-w-0 bg-transparent px-1 py-2 text-[15px] text-[#0d0d0d] dark:text-[#ececec] placeholder-[#6e6e80] dark:placeholder-[#9b9b9b] focus:outline-none resize-none [field-sizing:content] min-h-[40px] max-h-40 leading-relaxed"
+                className="flex-1 min-w-0 bg-transparent px-1 py-2 text-[15px] text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-400 focus:outline-none resize-none [field-sizing:content] min-h-[40px] max-h-40 leading-relaxed"
               />
 
               {/* Right: Voice Mic + Circular Send / Stop Button */}
@@ -1464,7 +1636,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full transition-all cursor-pointer disabled:opacity-45 ${
                     isListening
                       ? 'bg-emerald-500 text-white animate-pulse'
-                      : 'text-[#5d5d5d] dark:text-[#ececec] hover:bg-black/[0.06] dark:hover:bg-white/[0.1]'
+                      : 'text-slate-600 dark:text-slate-200 hover:bg-black/[0.06] dark:hover:bg-white/[0.1]'
                   }`}
                 >
                   {isListening ? (
@@ -1480,7 +1652,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     onClick={onStopGenerating}
                     aria-label="Stop generating"
                     title="Stop generating"
-                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full bg-[#0d0d0d] dark:bg-white text-white dark:text-[#0d0d0d] hover:opacity-85 transition-opacity cursor-pointer"
+                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full bg-gradient-to-r from-rose-600 to-rose-500 text-white hover:opacity-90 transition-opacity cursor-pointer shadow-md"
                   >
                     <Square className="w-3.5 h-3.5 fill-current" />
                   </button>
@@ -1489,7 +1661,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     type="submit"
                     aria-label="Send message"
                     title="Send"
-                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full bg-[#0d0d0d] dark:bg-white text-white dark:text-[#0d0d0d] hover:opacity-85 transition-opacity cursor-pointer"
+                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full bg-gradient-to-r from-blue-600 via-blue-500 to-cyan-500 text-white hover:brightness-110 transition-all cursor-pointer shadow-[0_4px_16px_rgba(37,99,235,0.4)]"
                   >
                     <ArrowUp className="w-4 h-4 stroke-[2.5]" />
                   </button>
@@ -1509,7 +1681,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     }}
                     aria-label="Start Live Voice"
                     title="Live voice conversation"
-                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full bg-[#0d0d0d] dark:bg-white text-white dark:text-[#0d0d0d] hover:opacity-85 transition-opacity cursor-pointer"
+                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full bg-gradient-to-r from-blue-600 via-blue-500 to-cyan-500 text-white hover:brightness-110 transition-all cursor-pointer shadow-[0_4px_16px_rgba(37,99,235,0.35)]"
                   >
                     <AudioLines className="w-4 h-4" />
                   </button>
@@ -1518,7 +1690,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     type="submit"
                     disabled
                     aria-label="Send message"
-                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full bg-black/15 dark:bg-white/15 text-white/70 dark:text-[#212121] cursor-not-allowed"
+                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full bg-black/15 dark:bg-white/15 text-white/70 dark:text-slate-400 cursor-not-allowed"
                   >
                     <ArrowUp className="w-4 h-4 stroke-[2.5]" />
                   </button>
@@ -1527,7 +1699,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             </div>
           </form>
 
-          <p className="text-center text-[11px] text-[#6e6e80] dark:text-[#8e8ea0] leading-tight">
+          <p className="text-center text-[11px] text-slate-500 dark:text-slate-400 leading-tight">
             AI Memory Pass can make mistakes. Unsaved chats are never stored.
           </p>
         </div>
@@ -1541,17 +1713,17 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="relative max-w-4xl w-full bg-[#171717] border border-white/10 rounded-2xl overflow-hidden shadow-2xl"
+            className="relative max-w-4xl w-full cosmic-card cosmic-card-glow rounded-2xl overflow-hidden shadow-2xl"
           >
-            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-white/10">
-              <p className="text-xs sm:text-sm text-[#ececec] truncate">
+            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 dark:border-blue-400/15">
+              <p className="text-xs sm:text-sm text-slate-900 dark:text-white truncate">
                 {zoomedImage.prompt}
               </p>
               <div className="flex items-center gap-2 shrink-0">
                 <a
                   href={zoomedImage.dataUrl}
                   download={`ai-memory-pass-${Date.now()}.png`}
-                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white text-[#0d0d0d] text-xs font-semibold flex items-center gap-1.5 hover:bg-white/90"
+                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 text-white text-xs font-semibold flex items-center gap-1.5 hover:brightness-110"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>Download</span>
@@ -1560,13 +1732,13 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   type="button"
                   onClick={() => setZoomedImage(null)}
                   aria-label="Close image preview"
-                  className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-[#9b9b9b] hover:text-white hover:bg-white/10 cursor-pointer"
+                  className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
             </div>
-            <div className="p-2 sm:p-4 flex items-center justify-center bg-black/40 max-h-[82dvh]">
+            <div className="p-2 sm:p-4 flex items-center justify-center bg-black/60 max-h-[82dvh]">
               <img
                 src={zoomedImage.dataUrl}
                 alt={zoomedImage.prompt}
@@ -1580,14 +1752,14 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
 
       {/* Live Delivered App Preview Modal */}
       {previewArtifact && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-6 bg-black/60 backdrop-blur-sm">
-          <div className="w-full max-w-4xl h-[88dvh] bg-white dark:bg-[#171717] border border-black/[0.08] dark:border-white/10 rounded-2xl flex flex-col overflow-hidden shadow-2xl">
-            <div className="px-4 py-3 border-b border-black/[0.08] dark:border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-6 bg-black/65 backdrop-blur-sm">
+          <div className="w-full max-w-4xl h-[88dvh] cosmic-card cosmic-card-glow rounded-2xl flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-blue-400/15 flex items-center justify-between gap-3 shrink-0">
               <div className="min-w-0">
-                <p className="text-sm font-semibold text-[#0d0d0d] dark:text-[#ececec] truncate">
+                <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                   {previewArtifact.title}
                 </p>
-                <p className="text-xs text-[#6e6e80] dark:text-[#9b9b9b]">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   {previewArtifact.appType} · Live Preview
                 </p>
               </div>
@@ -1597,7 +1769,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     href={previewArtifact.lovableUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#f4f4f4] dark:bg-[#2f2f2f] border border-black/[0.08] dark:border-white/10 text-xs font-medium text-[#0d0d0d] dark:text-[#ececec] flex items-center gap-1.5"
+                    className="min-h-[38px] px-3 py-1.5 rounded-xl cosmic-card text-xs font-medium text-slate-900 dark:text-white flex items-center gap-1.5"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                     <span>Open in Lovable</span>
@@ -1607,7 +1779,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   type="button"
                   onClick={() => setPreviewArtifact(null)}
                   aria-label="Close live app preview"
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-[#6e6e80] dark:text-[#9b9b9b] hover:text-[#0d0d0d] dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
+                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
                 >
                   <X className="w-5 h-5" />
                 </button>

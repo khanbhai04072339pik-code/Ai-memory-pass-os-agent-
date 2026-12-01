@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -14,31 +14,42 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCw,
+  Search,
   ShieldCheck,
   Trash2,
   Zap,
 } from 'lucide-react';
+import { isValidGeminiKeyFormat, parseBulkApiKeysInput } from '../../lib/keyVaultFallback';
 import type { KeyVaultPersistenceInfo, ServerKeySlotSummary } from '../../types';
 
 export interface KeyVaultActionResult {
   ok?: boolean;
   error?: string;
   note?: string;
+  offlineFallback?: boolean;
+  addedCount?: number;
+  updatedCount?: number;
+  rejectedCount?: number;
   testResult?: { ok: boolean; latencyMs: number; message: string };
 }
+
+export type KeyVaultActionPayload = {
+  action: 'add' | 'bulk_add' | 'activate' | 'toggle' | 'remove' | 'test' | 'reset' | 'rotate_next';
+  label?: string;
+  apiKey?: string;
+  keys?: Array<{ apiKey: string; label?: string }>;
+  slotId?: string;
+  activateImmediately?: boolean;
+};
 
 interface GeminiKeyVaultPageProps {
   slots: ServerKeySlotSummary[];
   activeSlotId: string | null;
   isBusy: boolean;
   persistence?: KeyVaultPersistenceInfo | null;
-  onAction: (payload: {
-    action: 'add' | 'activate' | 'toggle' | 'remove' | 'test' | 'reset';
-    label?: string;
-    apiKey?: string;
-    slotId?: string;
-    activateImmediately?: boolean;
-  }) => Promise<KeyVaultActionResult | void>;
+  onRefresh?: () => Promise<void> | void;
+  onAction: (payload: KeyVaultActionPayload) => Promise<KeyVaultActionResult | void>;
 }
 
 function formatLastUsed(ms?: number): string {
@@ -58,12 +69,14 @@ function formatCooldownRemaining(cooldownUntil?: number): string {
 }
 
 export const GeminiKeyVaultPage: React.FC<GeminiKeyVaultPageProps> = ({
-  slots,
+  slots = [],
   activeSlotId,
   isBusy,
   persistence,
+  onRefresh,
   onAction,
 }) => {
+  const safeSlots = Array.isArray(slots) ? slots : [];
   const [labelInput, setLabelInput] = useState('');
   const [keyInput, setKeyInput] = useState('');
   const [showKeyText, setShowKeyText] = useState(false);
@@ -71,7 +84,14 @@ export const GeminiKeyVaultPage: React.FC<GeminiKeyVaultPageProps> = ({
 
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkKeysText, setBulkKeysText] = useState('');
+  const [bulkProgress, setBulkProgress] = useState<string | null>(null);
+  const [queueSearch, setQueueSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'healthy' | 'cooldown' | 'exhausted'>('all');
+
   const [testingSlotId, setTestingSlotId] = useState<string | null>(null);
+  const [busySlotId, setBusySlotId] = useState<string | null>(null);
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+
   const [testBanner, setTestBanner] = useState<{
     ok: boolean;
     label: string;
@@ -83,14 +103,54 @@ export const GeminiKeyVaultPage: React.FC<GeminiKeyVaultPageProps> = ({
     message: string;
   } | null>(null);
 
-  const activeSlot = slots.find((s) => s.id === activeSlotId || s.isActive) || null;
-  const healthyCount = slots.filter((s) => s.enabled && s.status === 'healthy').length;
-  const totalRequests = slots.reduce((sum, s) => sum + (s.requestCount || 0), 0);
+  const activeSlot = safeSlots.find((s) => s.id === activeSlotId || s.isActive) || null;
+  const healthyCount = safeSlots.filter((s) => s.enabled && s.status === 'healthy').length;
+  const cooldownCount = safeSlots.filter((s) => s.enabled && s.status === 'cooldown').length;
+  const exhaustedOrPausedCount = safeSlots.filter(
+    (s) => !s.enabled || s.status === 'exhausted' || s.status === 'unconfigured'
+  ).length;
+  const totalRequests = safeSlots.reduce((sum, s) => sum + (s.requestCount || 0), 0);
+
+  const bulkPreview = useMemo(
+    () => parseBulkApiKeysInput(bulkKeysText, safeSlots.length),
+    [bulkKeysText, safeSlots.length]
+  );
+
+  const filteredSlots = useMemo(() => {
+    const q = queueSearch.trim().toLowerCase();
+    return safeSlots.filter((slot) => {
+      if (statusFilter === 'healthy' && !(slot.enabled && slot.status === 'healthy')) return false;
+      if (statusFilter === 'cooldown' && !(slot.enabled && slot.status === 'cooldown')) return false;
+      if (
+        statusFilter === 'exhausted' &&
+        slot.enabled &&
+        slot.status !== 'exhausted' &&
+        slot.status !== 'unconfigured'
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        slot.label.toLowerCase().includes(q) ||
+        slot.maskedKey.toLowerCase().includes(q) ||
+        slot.id.toLowerCase().includes(q) ||
+        slot.status.toLowerCase().includes(q)
+      );
+    });
+  }, [safeSlots, queueSearch, statusFilter]);
 
   const handleAddSingle = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isBusy) return;
     const cleanKey = keyInput.trim();
-    if (!cleanKey) return;
+    if (!isValidGeminiKeyFormat(cleanKey)) {
+      setVaultBanner({
+        ok: false,
+        message: 'Enter a valid Gemini API key (e.g. AIza… or AQ…, minimum 20 characters, no spaces).',
+      });
+      return;
+    }
+
     setVaultBanner(null);
     const res = await onAction({
       action: 'add',
@@ -107,7 +167,11 @@ export const GeminiKeyVaultPage: React.FC<GeminiKeyVaultPageProps> = ({
     }
     setVaultBanner({
       ok: true,
-      message: res?.note || 'Key saved to encrypted server vault & synced to Firestore cloud backup.',
+      message:
+        res?.note ||
+        (res?.offlineFallback
+          ? 'Backend unavailable — key securely encrypted and saved to Firestore + local backup so it will sync automatically.'
+          : 'Key saved to encrypted server vault & synced to Firestore cloud backup.'),
     });
     setLabelInput('');
     setKeyInput('');
@@ -116,50 +180,107 @@ export const GeminiKeyVaultPage: React.FC<GeminiKeyVaultPageProps> = ({
 
   const handleBulkAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    const lines = bulkKeysText
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l.length >= 16);
-    if (lines.length === 0) return;
-
-    setVaultBanner(null);
-    const baseCount = slots.length;
-    let addedCount = 0;
-    const failedLines: string[] = [];
-    let lastErr = '';
-
-    for (let i = 0; i < lines.length; i += 1) {
-      const res = await onAction({
-        action: 'add',
-        label: `Vault Key #${baseCount + i + 1}`,
-        apiKey: lines[i],
-        activateImmediately: false,
-      });
-      if (res && res.ok === false) {
-        failedLines.push(lines[i]);
-        lastErr = res.error || lastErr;
-      } else {
-        addedCount += 1;
-      }
-    }
-
-    if (failedLines.length === 0) {
-      setBulkKeysText('');
-      setBulkOpen(false);
-      setVaultBanner({
-        ok: true,
-        message: `Added ${addedCount} of ${lines.length} Gemini key(s) & synced encrypted cloud backup.`,
-      });
-    } else {
-      setBulkKeysText(failedLines.join('\n'));
+    if (isBusy) return;
+    const { entries, invalidLines, duplicateInPasteCount } = bulkPreview;
+    if (entries.length === 0) {
       setVaultBanner({
         ok: false,
-        message: `Added ${addedCount} of ${lines.length} key(s). ${failedLines.length} failed${lastErr ? `: ${lastErr}` : '.'}`,
+        message:
+          invalidLines.length > 0
+            ? `No valid Gemini keys found (${invalidLines.length} invalid line(s)). Keys should be AIza… or AQ… with at least 20 characters.`
+            : 'Paste at least one valid Gemini API key.',
       });
+      return;
+    }
+
+    setVaultBanner(null);
+    const chunkSize = 200;
+    let totalAdded = 0;
+    let totalUpdated = 0;
+    let totalRejected = invalidLines.length;
+    let savedOffline = false;
+    let firstError = '';
+
+    try {
+      for (let start = 0; start < entries.length; start += chunkSize) {
+        const chunk = entries.slice(start, start + chunkSize);
+        const batchNumber = Math.floor(start / chunkSize) + 1;
+        const totalBatches = Math.ceil(entries.length / chunkSize);
+        setBulkProgress(
+          totalBatches > 1
+            ? `Importing batch ${batchNumber}/${totalBatches} (${chunk.length} keys)…`
+            : `Importing ${chunk.length} key(s) cleanly…`
+        );
+        const res = await onAction({
+          action: 'bulk_add',
+          keys: chunk,
+        });
+        if (!res || res.ok === false) {
+          firstError = res?.error || 'Bulk import batch failed.';
+          break;
+        }
+        totalAdded += res.addedCount ?? chunk.length;
+        totalUpdated += res.updatedCount ?? 0;
+        totalRejected += res.rejectedCount ?? 0;
+        if (res.offlineFallback) savedOffline = true;
+      }
+    } finally {
+      setBulkProgress(null);
+    }
+
+    if (firstError && totalAdded === 0 && totalUpdated === 0) {
+      setVaultBanner({
+        ok: false,
+        message: firstError,
+      });
+      return;
+    }
+
+    if (invalidLines.length > 0) {
+      setBulkKeysText(invalidLines.join('\n'));
+    } else {
+      setBulkKeysText('');
+      setBulkOpen(false);
+    }
+
+    const parts: string[] = [];
+    if (totalAdded > 0) parts.push(`${totalAdded} added`);
+    if (totalUpdated > 0) parts.push(`${totalUpdated} refreshed`);
+    if (duplicateInPasteCount > 0) parts.push(`${duplicateInPasteCount} duplicate(s) merged`);
+    if (totalRejected > 0) parts.push(`${totalRejected} invalid skipped`);
+
+    setVaultBanner({
+      ok: true,
+      message: savedOffline
+        ? `Vault saved offline to encrypted Firestore + local fallback (${parts.join(', ')}). Will auto-sync when backend reconnects.`
+        : `Bulk import complete: ${parts.join(', ')}. All keys are safely preserved & encrypted.`,
+    });
+  };
+
+  const handleRowAction = async (payload: KeyVaultActionPayload) => {
+    if (isBusy || (payload.slotId && busySlotId === payload.slotId)) return;
+    if (payload.slotId) setBusySlotId(payload.slotId);
+    setVaultBanner(null);
+    try {
+      const res = await onAction(payload);
+      if (payload.action === 'remove') {
+        setConfirmRemoveId(null);
+      }
+      if (res && res.ok === false) {
+        setVaultBanner({
+          ok: false,
+          message: res.error || `Failed to run ${payload.action} on key slot.`,
+        });
+      } else if (res?.note) {
+        setVaultBanner({ ok: true, message: res.note });
+      }
+    } finally {
+      setBusySlotId(null);
     }
   };
 
   const handleTestSlot = async (slot: ServerKeySlotSummary) => {
+    if (isBusy || testingSlotId === slot.id) return;
     setTestingSlotId(slot.id);
     setTestBanner(null);
     try {
@@ -170,6 +291,13 @@ export const GeminiKeyVaultPage: React.FC<GeminiKeyVaultPageProps> = ({
           label: slot.label,
           message: res.testResult.message,
           latencyMs: res.testResult.latencyMs,
+        });
+      } else if (res && res.ok === false) {
+        setTestBanner({
+          ok: false,
+          label: slot.label,
+          message: res.error || 'Key validation request failed.',
+          latencyMs: 0,
         });
       }
     } finally {
@@ -200,23 +328,24 @@ export const GeminiKeyVaultPage: React.FC<GeminiKeyVaultPageProps> = ({
             <KeyRound className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
           <p className="mt-2.5 font-mono tabular-nums text-2xl font-semibold text-slate-900 dark:text-white">
-            {slots.length}
+            {safeSlots.length}
           </p>
           <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-            Unlimited backup slots supported
+            Append-only pool (supports 200+ keys)
           </p>
         </div>
 
         <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
           <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
-            <span>Healthy Standby Keys</span>
+            <span>Pool Health Breakdown</span>
             <ShieldCheck className="w-4 h-4 text-sky-600 dark:text-sky-400" />
           </div>
           <p className="mt-2.5 font-mono tabular-nums text-2xl font-semibold text-emerald-700 dark:text-emerald-400">
-            {healthyCount}
+            {healthyCount}{' '}
+            <span className="text-xs font-normal text-slate-500 dark:text-slate-400">healthy</span>
           </p>
-          <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-            90s auto-recovery + instant failover
+          <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 font-mono">
+            {cooldownCount} cooldown · {exhaustedOrPausedCount} paused/exhausted
           </p>
         </div>
 
@@ -229,7 +358,7 @@ export const GeminiKeyVaultPage: React.FC<GeminiKeyVaultPageProps> = ({
             {totalRequests.toLocaleString('en-IN')}
           </p>
           <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-            AES-256 disk + Firestore encrypted backup
+            AES-256 disk + Firestore + local backup
           </p>
         </div>
       </div>
@@ -242,24 +371,28 @@ export const GeminiKeyVaultPage: React.FC<GeminiKeyVaultPageProps> = ({
             Cloud Backup:{' '}
             <span
               className={
-                persistence?.cloudBackupSynced
-                  ? 'text-emerald-700 dark:text-emerald-400'
-                  : 'text-amber-700 dark:text-amber-300'
+                persistence?.offlineMode
+                  ? 'text-amber-700 dark:text-amber-300'
+                  : persistence?.cloudBackupSynced
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-amber-700 dark:text-amber-300'
               }
             >
-              {persistence?.cloudBackupSynced
-                ? 'Synced to Firestore (adminVault/geminiKeys)'
-                : 'Auto-sync ready'}
+              {persistence?.offlineMode
+                ? `Saved in Firestore & Encrypted Local Fallback (${persistence.pendingOfflineCount || 0} pending sync)`
+                : persistence?.cloudBackupSynced
+                  ? 'Synced to Firestore (adminVault/geminiKeys)'
+                  : 'Encrypted local + Firestore backup ready'}
             </span>
           </span>
           <span className="text-slate-600 dark:text-slate-300 font-mono">
-            Env Keys: {persistence?.envSlotsCount ?? slots.filter((s) => s.source === 'env').length} · Admin Vault Keys:{' '}
-            {persistence?.adminSlotsCount ?? slots.filter((s) => s.source === 'admin').length}
+            Env Keys: {persistence?.envSlotsCount ?? safeSlots.filter((s) => s.source === 'env').length} · Admin Vault Keys:{' '}
+            {persistence?.adminSlotsCount ?? safeSlots.filter((s) => s.source === 'admin').length}
           </span>
         </div>
         <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300">
           <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-          <span>Temp 429 quota limits auto-recover after 90s cooldown</span>
+          <span>429/quota errors auto-switch sequentially &amp; recover after 90s</span>
         </span>
       </div>
 
@@ -298,9 +431,14 @@ export const GeminiKeyVaultPage: React.FC<GeminiKeyVaultPageProps> = ({
           }`}
         >
           <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            {testBanner.ok ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
             <span>
-              <strong>{testBanner.label}</strong>: {testBanner.message} ({testBanner.latencyMs}ms)
+              <strong>{testBanner.label}</strong>: {testBanner.message}
+              {testBanner.latencyMs > 0 ? ` (${testBanner.latencyMs}ms)` : ''}
             </span>
           </div>
           <button
@@ -318,24 +456,34 @@ export const GeminiKeyVaultPage: React.FC<GeminiKeyVaultPageProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-700/80 pb-4">
           <div>
             <h2 className="font-display text-base sm:text-lg font-semibold text-slate-900 dark:text-white">
-              Add Gemini API Keys (Unlimited Pool + Auto-Failover)
+              Add Gemini API Keys (200+ Key Pool + Sequential Auto-Rotation)
             </h2>
             <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-              Add AIza… or AQ… Gemini API keys. Keys are AES-256 encrypted, backed up to Firestore, and auto-switched on quota errors.
+              Adding keys always appends/merges without deleting existing slots. Keys are AES-256 encrypted, backed up to Firestore &amp; auto-rotated on quota limits.
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
+              disabled={isBusy}
               onClick={() => setBulkOpen((v) => !v)}
-              className="min-h-[38px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer"
+              className="min-h-[38px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer disabled:opacity-50"
             >
-              {bulkOpen ? 'Single Key Form' : 'Bulk Paste Keys'}
+              {bulkOpen ? 'Single Key Form' : 'Bulk Paste (100–200+ Keys)'}
+            </button>
+            <button
+              type="button"
+              disabled={isBusy || safeSlots.length < 2}
+              onClick={() => void handleRowAction({ action: 'rotate_next' })}
+              className="min-h-[38px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <RotateCw className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>Rotate Next</span>
             </button>
             <button
               type="button"
               disabled={isBusy}
-              onClick={() => void onAction({ action: 'reset' })}
+              onClick={() => void handleRowAction({ action: 'reset' })}
               className="min-h-[38px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
@@ -368,7 +516,7 @@ export const GeminiKeyVaultPage: React.FC<GeminiKeyVaultPageProps> = ({
                     onChange={(e) => setKeyInput(e.target.value)}
                     placeholder="AIzaSy..."
                     required
-                    minLength={16}
+                    minLength={20}
                     className="w-full min-h-[42px] pl-3.5 pr-10 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 font-mono text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-amber-500 dark:focus:border-amber-400"
                   />
                   <button
@@ -385,7 +533,7 @@ export const GeminiKeyVaultPage: React.FC<GeminiKeyVaultPageProps> = ({
               <div className="md:col-span-3">
                 <button
                   type="submit"
-                  disabled={isBusy || keyInput.trim().length < 16}
+                  disabled={isBusy || keyInput.trim().length < 20}
                   className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                 >
                   {isBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
@@ -401,28 +549,54 @@ export const GeminiKeyVaultPage: React.FC<GeminiKeyVaultPageProps> = ({
                 onChange={(e) => setActivateOnAdd(e.target.checked)}
                 className="w-4 h-4 rounded accent-amber-500 cursor-pointer"
               />
-              <span>Switch to this new key immediately after adding (replace current active slot)</span>
+              <span>Switch to this new key immediately after adding (existing keys remain in pool)</span>
             </label>
           </form>
         ) : (
           <form onSubmit={handleBulkAdd} className="space-y-3">
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
-              Paste multiple Gemini API keys (one key per line)
+              Paste multiple Gemini API keys (one per line, comma-separated, or <code>Label: AIza…</code> — supports 200+ keys at once)
               <textarea
-                rows={4}
+                rows={6}
                 value={bulkKeysText}
                 onChange={(e) => setBulkKeysText(e.target.value)}
-                placeholder={'AIzaSy...\nAIzaSy...\nAIzaSy...'}
+                placeholder={'AIzaSy...\nBackup Account 2: AIzaSy...\nKEY_3=AIzaSy...'}
                 className="mt-1.5 w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 font-mono text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-amber-500"
               />
             </label>
+
+            {bulkKeysText.trim().length > 0 && (
+              <div className="text-xs font-mono text-slate-600 dark:text-slate-300 flex flex-wrap gap-3">
+                <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                  {bulkPreview.entries.length} valid key(s) detected
+                </span>
+                {bulkPreview.duplicateInPasteCount > 0 && (
+                  <span>· {bulkPreview.duplicateInPasteCount} duplicate(s) collapsed</span>
+                )}
+                {bulkPreview.invalidLines.length > 0 && (
+                  <span className="text-rose-600 dark:text-rose-400">
+                    · {bulkPreview.invalidLines.length} invalid line(s)
+                  </span>
+                )}
+              </div>
+            )}
+
+            {bulkProgress && (
+              <p className="text-xs font-medium text-amber-700 dark:text-amber-300 flex items-center gap-2">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>{bulkProgress}</span>
+              </p>
+            )}
+
             <button
               type="submit"
-              disabled={isBusy || !bulkKeysText.trim()}
+              disabled={isBusy || bulkPreview.entries.length === 0}
               className="min-h-[42px] px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-50"
             >
-              <Plus className="w-4 h-4" />
-              <span>Import All Keys to Vault</span>
+              {isBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+              <span>
+                Import {bulkPreview.entries.length > 0 ? bulkPreview.entries.length : ''} Key(s) in One Batch
+              </span>
             </button>
           </form>
         )}
@@ -430,26 +604,77 @@ export const GeminiKeyVaultPage: React.FC<GeminiKeyVaultPageProps> = ({
 
       {/* Configured Key Queue */}
       <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 overflow-hidden shadow-xs dark:shadow-none">
-        <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-              Failover Priority Queue ({slots.length} Keys)
-            </h3>
-            <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-              Click <strong>Activate Now</strong> to switch immediately before exhaustion, or <strong>Remove / Bypass</strong> to drop a key and promote the next slot.
-            </p>
+        <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-700/80 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                Failover Priority Queue ({safeSlots.length} Keys)
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+                Sequential circular rotation switches automatically on quota/errors. Removing a key requires explicit confirmation.
+              </p>
+            </div>
+            {onRefresh && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void onRefresh()}
+                className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0 self-start sm:self-auto"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isBusy ? 'animate-spin' : ''}`} />
+                <span>Refresh Vault</span>
+              </button>
+            )}
           </div>
+
+          {safeSlots.length > 0 && (
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={queueSearch}
+                  onChange={(e) => setQueueSearch(e.target.value)}
+                  placeholder="Search vault by label, masked key, or status…"
+                  className="w-full min-h-[38px] pl-9 pr-3 py-1.5 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                {(['all', 'healthy', 'cooldown', 'exhausted'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setStatusFilter(tab)}
+                    className={`min-h-[34px] px-3 py-1 rounded-xl font-semibold capitalize cursor-pointer border ${
+                      statusFilter === tab
+                        ? 'bg-amber-500 text-white border-amber-500 dark:bg-amber-400 dark:text-slate-950'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700'
+                    }`}
+                  >
+                    {tab === 'exhausted' ? 'Exhausted / Paused' : tab}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
-        {slots.length === 0 ? (
+        {safeSlots.length === 0 ? (
           <div className="p-10 text-center text-sm text-slate-600 dark:text-slate-300">
             No Gemini API keys configured yet. Add your first key above.
           </div>
+        ) : filteredSlots.length === 0 ? (
+          <div className="p-10 text-center text-sm text-slate-600 dark:text-slate-300">
+            No key slots match the current search/filter.
+          </div>
         ) : (
-          <div className="divide-y divide-slate-200 dark:divide-slate-700/80">
-            {slots.map((slot) => {
+          <div className="divide-y divide-slate-200 dark:divide-slate-700/80 max-h-[680px] overflow-y-auto">
+            {filteredSlots.map((slot) => {
               const isCurrentActive = slot.isActive || slot.id === activeSlotId;
               const isTesting = testingSlotId === slot.id;
+              const isRowBusy = isBusy || busySlotId === slot.id;
+              const isConfirmingRemove = confirmRemoveId === slot.id;
+
               return (
                 <div
                   key={slot.id}
@@ -517,8 +742,8 @@ export const GeminiKeyVaultPage: React.FC<GeminiKeyVaultPageProps> = ({
                     {!isCurrentActive && slot.status !== 'unconfigured' && (
                       <button
                         type="button"
-                        disabled={isBusy}
-                        onClick={() => void onAction({ action: 'activate', slotId: slot.id })}
+                        disabled={isRowBusy}
+                        onClick={() => void handleRowAction({ action: 'activate', slotId: slot.id })}
                         className="min-h-[36px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
                         <ArrowRightLeft className="w-3.5 h-3.5" />
@@ -529,7 +754,7 @@ export const GeminiKeyVaultPage: React.FC<GeminiKeyVaultPageProps> = ({
                     {slot.status !== 'unconfigured' && (
                       <button
                         type="button"
-                        disabled={isBusy || isTesting}
+                        disabled={isRowBusy || isTesting}
                         onClick={() => void handleTestSlot(slot)}
                         className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs font-medium text-slate-800 dark:text-slate-100 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
@@ -545,8 +770,8 @@ export const GeminiKeyVaultPage: React.FC<GeminiKeyVaultPageProps> = ({
                     {slot.status !== 'unconfigured' && (
                       <button
                         type="button"
-                        disabled={isBusy}
-                        onClick={() => void onAction({ action: 'toggle', slotId: slot.id })}
+                        disabled={isRowBusy}
+                        onClick={() => void handleRowAction({ action: 'toggle', slotId: slot.id })}
                         className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs font-medium text-slate-800 dark:text-slate-100 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
                         {slot.enabled ? (
@@ -563,15 +788,37 @@ export const GeminiKeyVaultPage: React.FC<GeminiKeyVaultPageProps> = ({
                       </button>
                     )}
 
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void onAction({ action: 'remove', slotId: slot.id })}
-                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/60 border border-rose-300 dark:border-rose-700 text-xs font-medium text-rose-700 dark:text-rose-300 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>{slot.source === 'env' ? 'Bypass' : 'Remove'}</span>
-                    </button>
+                    {isConfirmingRemove ? (
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isRowBusy}
+                          onClick={() => void handleRowAction({ action: 'remove', slotId: slot.id })}
+                          className="min-h-[36px] px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Confirm {slot.source === 'env' ? 'Bypass' : 'Delete'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isRowBusy}
+                          onClick={() => setConfirmRemoveId(null)}
+                          className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isRowBusy}
+                        onClick={() => setConfirmRemoveId(slot.id)}
+                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/60 border border-rose-300 dark:border-rose-700 text-xs font-medium text-rose-700 dark:text-rose-300 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{slot.source === 'env' ? 'Bypass' : 'Remove'}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               );

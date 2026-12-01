@@ -60,10 +60,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         <button
           type="button"
           onClick={() => void handleClick()}
-          className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-400/25 text-sm font-medium text-amber-800 dark:text-amber-300 hover:bg-amber-100/80 dark:hover:bg-amber-500/15 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+          className="w-full min-h-[44px] px-3 py-2 rounded-xl cosmic-card text-sm font-medium text-blue-700 dark:text-cyan-300 hover:border-cyan-400/50 flex items-center justify-between gap-2 transition-colors cursor-pointer"
         >
           <span className="flex items-center gap-2.5 min-w-0">
-            <Smartphone className="w-4 h-4 shrink-0" />
+            <Smartphone className="w-4 h-4 shrink-0 text-blue-600 dark:text-cyan-400" />
             <span className="truncate">Install Mobile App (PWA)</span>
           </span>
           <Download className="w-4 h-4 shrink-0" />
@@ -72,7 +72,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         <button
           type="button"
           onClick={() => void handleClick()}
-          className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-400/25 text-xs sm:text-sm font-medium text-amber-800 dark:text-amber-300 hover:bg-amber-100/80 dark:hover:bg-amber-500/15 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          className="w-full min-h-[44px] px-4 py-2.5 rounded-xl cosmic-card text-xs sm:text-sm font-medium text-blue-700 dark:text-cyan-300 hover:border-cyan-400/50 flex items-center justify-center gap-2 transition-colors cursor-pointer"
         >
           <Download className="w-4 h-4 shrink-0" />
           <span>
@@ -85,9 +85,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         <button
           type="button"
           onClick={() => void handleClick()}
-          className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#161A20] border border-slate-200 dark:border-white/10 text-xs font-medium text-slate-800 dark:text-[#F4F5F7] hover:bg-slate-200/70 dark:hover:bg-[#1E232B] flex items-center gap-1.5 cursor-pointer transition-colors"
+          className="min-h-[36px] px-3 py-1.5 rounded-xl cosmic-card text-xs font-medium text-slate-800 dark:text-slate-100 hover:border-cyan-400/50 flex items-center gap-1.5 cursor-pointer transition-colors"
         >
-          <Download className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+          <Download className="w-3.5 h-3.5 text-cyan-500" />
           <span>Install</span>
         </button>
       )}
@@ -99,18 +99,18 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl bg-white dark:bg-[#12161D] border border-slate-200 dark:border-white/10 p-5 text-slate-900 dark:text-[#F4F5F7] shadow-2xl space-y-4"
+            className="w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl cosmic-card cosmic-card-glow p-5 text-slate-900 dark:text-slate-100 shadow-2xl space-y-4"
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
-                  <Smartphone className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <div className="w-9 h-9 rounded-xl bg-blue-500/15 border border-cyan-400/30 flex items-center justify-center shrink-0">
+                  <Smartphone className="w-4 h-4 text-blue-600 dark:text-cyan-300" />
                 </div>
                 <div>
                   <h3 className="font-display text-base font-semibold">
                     Install AI Memory Pass
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-[#9CA3AF]">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
                     Works full-screen on Vivo, Android &amp; iPhone
                   </p>
                 </div>
@@ -134,9 +134,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             )}
 
             {isIOS ? (
-              <ol className="space-y-2.5 text-xs sm:text-sm text-slate-700 dark:text-[#D1D5DB]">
+              <ol className="space-y-2.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
                 <li className="flex items-start gap-2.5">
-                  <span className="w-5 h-5 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+                  <span className="w-5 h-5 rounded-full bg-gradient-to-r from-blue-600 to-cyan-500 text-white text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
                     1
                   </span>
                   <span>
@@ -145,7 +145,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
-                  <span className="w-5 h-5 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+                  <span className="w-5 h-5 rounded-full bg-gradient-to-r from-blue-600 to-cyan-500 text-white text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
                     2
                   </span>
                   <span>
@@ -153,7 +153,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
-                  <span className="w-5 h-5 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+                  <span className="w-5 h-5 rounded-full bg-gradient-to-r from-blue-600 to-cyan-500 text-white text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
                     3
                   </span>
                   <span>
@@ -162,9 +162,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                 </li>
               </ol>
             ) : (
-              <ol className="space-y-2.5 text-xs sm:text-sm text-slate-700 dark:text-[#D1D5DB]">
+              <ol className="space-y-2.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
                 <li className="flex items-start gap-2.5">
-                  <span className="w-5 h-5 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+                  <span className="w-5 h-5 rounded-full bg-gradient-to-r from-blue-600 to-cyan-500 text-white text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
                     1
                   </span>
                   <span>
@@ -174,7 +174,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
-                  <span className="w-5 h-5 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+                  <span className="w-5 h-5 rounded-full bg-gradient-to-r from-blue-600 to-cyan-500 text-white text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
                     2
                   </span>
                   <span>
@@ -183,7 +183,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
-                  <span className="w-5 h-5 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+                  <span className="w-5 h-5 rounded-full bg-gradient-to-r from-blue-600 to-cyan-500 text-white text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
                     3
                   </span>
                   <span>
@@ -194,17 +194,17 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             )}
 
             {currentUrl && (
-              <div className="pt-2 border-t border-slate-200 dark:border-white/[0.08] flex items-center gap-2">
+              <div className="pt-2 border-t border-slate-200 dark:border-blue-400/15 flex items-center gap-2">
                 <input
                   type="text"
                   readOnly
                   value={currentUrl}
-                  className="flex-1 min-w-0 rounded-lg bg-slate-100 dark:bg-[#0B0D10] border border-slate-200 dark:border-white/10 px-2.5 py-2 text-xs font-mono text-slate-700 dark:text-[#D1D5DB]"
+                  className="flex-1 min-w-0 rounded-lg bg-slate-100 dark:bg-[#070b18] border border-slate-200 dark:border-blue-400/20 px-2.5 py-2 text-xs font-mono text-slate-700 dark:text-slate-200"
                 />
                 <button
                   type="button"
                   onClick={() => void handleCopyUrl()}
-                  className="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-[#F4F5F7] text-white dark:text-[#0B0D10] text-xs font-medium flex items-center gap-1.5 cursor-pointer shrink-0"
+                  className="min-h-[36px] px-3 py-1.5 rounded-lg bg-gradient-to-r from-blue-600 to-cyan-500 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer shrink-0"
                 >
                   {copiedLink ? (
                     <>

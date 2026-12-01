@@ -6,6 +6,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -21,9 +22,16 @@ import {
   uploadBytesResumable,
 } from 'firebase/storage';
 import type { User as FirebaseUser } from 'firebase/auth';
-import { db, handleFirestoreError, OperationType, storage } from './firebase';
+import { auth, db, handleFirestoreError, OperationType, storage } from './firebase';
+import { fetchWithFirebaseAuth, safeParseJsonResponse } from './apiClient';
 import { buildDefaultEnabledApps } from './appRegistry';
-import { DEFAULT_AGENT_SETTINGS, PLAN_CATALOG } from './plans';
+import {
+  DEFAULT_AGENT_SETTINGS,
+  PERMANENT_PAID_MONTHLY_QUOTAS,
+  PERMANENT_PLAN_PRICES_INR,
+  PLAN_CATALOG,
+  SUBSCRIPTION_BILLING_PERIOD_MS,
+} from './plans';
 import {
   DEFAULT_AI_BEHAVIOR_SETTINGS,
   DEFAULT_APP_MASTER_SWITCHES,
@@ -38,42 +46,48 @@ import {
 } from './adminConfig';
 import { DEFAULT_VOICE_ID } from './voiceRegistry';
 import { decryptVaultText, encryptVaultText, isEncryptedPayload } from './vaultCrypto';
-import type {
-  AdminAuditLogEntry,
-  AdminRoleEntry,
-  AdminRoleType,
-  AgentAction,
-  AgentSettings,
-  AiBehaviorSettingsConfig,
-  AppMasterSwitchesConfig,
-  AuditLogCategory,
-  BroadcastAlertConfig,
-  CallLogEntry,
-  ChatMessage,
-  ChatSession,
-  CodeSnippet,
-  EncryptedKeyVaultBackup,
-  FeatureKillSwitchConfig,
-  GlobalKillSwitchConfig,
-  HisabEntry,
-  MediaItem,
-  MemorySaveRecord,
-  NoteEntry,
-  PaymentRecord,
-  PaymentSettingsConfig,
-  PaymentVerificationRequest,
-  PlanTier,
-  PopupBannerConfig,
-  PricingSettingsConfig,
-  PromoCodeEntry,
-  QuotaLimitScope,
-  QuotaSettingsConfig,
-  ScamReportEntry,
-  TokenUsageMetrics,
-  UserProfile,
-  UserSessionEntry,
-  VoiceAlarm,
-  WalletTransactionEntry,
+import {
+  ALL_TARGET_APPS,
+  type AdminAuditLogEntry,
+  type AdminRoleEntry,
+  type AdminRoleType,
+  type AgentAction,
+  type AgentSettings,
+  type AiBehaviorSettingsConfig,
+  type AnnouncementAudience,
+  type AppMasterSwitchesConfig,
+  type AuditLogCategory,
+  type BroadcastAlertConfig,
+  type CallLogEntry,
+  type ChatMessage,
+  type ChatSession,
+  type CodeSnippet,
+  type EncryptedKeyVaultBackup,
+  type FeatureKillSwitchConfig,
+  type GlobalKillSwitchConfig,
+  type HisabEntry,
+  type MediaItem,
+  type MemorySaveRecord,
+  type NoteEntry,
+  type PaymentRecord,
+  type PaymentSettingsConfig,
+  type PaymentVerificationRequest,
+  type PlanTier,
+  type PopupBannerConfig,
+  type PricingSettingsConfig,
+  type PromoCodeEntry,
+  type QuotaLimitScope,
+  type QuotaSettingsConfig,
+  type ScamReportEntry,
+  type SubscriptionHistoryAction,
+  type SubscriptionHistoryEntry,
+  type SubscriptionStatus,
+  type SubscriptionUsageSnapshot,
+  type TokenUsageMetrics,
+  type UserProfile,
+  type UserSessionEntry,
+  type VoiceAlarm,
+  type WalletTransactionEntry,
 } from '../types';
 
 function toMillis(val: unknown): number {
@@ -119,6 +133,100 @@ function generateId(prefix: string): string {
   return `${prefix}_${rand}`;
 }
 
+function sanitizeEnabledApps(raw?: Record<string, unknown> | null): Record<string, boolean> {
+  const clean: Record<string, boolean> = { ...DEFAULT_AGENT_SETTINGS.enabledApps };
+  if (!raw || typeof raw !== 'object') {
+    return clean;
+  }
+  for (const appName of ALL_TARGET_APPS) {
+    if (typeof raw[appName] === 'boolean') {
+      clean[appName] = raw[appName] as boolean;
+    }
+  }
+  return clean;
+}
+
+function mapUserProfileDoc(
+  uid: string,
+  data: Record<string, unknown>,
+  fallbackName = 'User',
+  fallbackProvider: UserProfile['authProvider'] = 'google'
+): UserProfile {
+  const activePlan: PlanTier =
+    data.activePlan === 'ultra' || data.activePlan === 'pro' ? data.activePlan : 'free';
+  const rawStatus = data.subscriptionStatus;
+  const subscriptionStatus: SubscriptionStatus =
+    rawStatus === 'active' ||
+    rawStatus === 'expired' ||
+    rawStatus === 'cancelled' ||
+    rawStatus === 'free'
+      ? rawStatus
+      : activePlan === 'free'
+        ? 'free'
+        : 'active';
+  const rawLastPlan = data.lastSubscriptionPlan;
+  const lastSubscriptionPlan: PlanTier | undefined =
+    rawLastPlan === 'free' || rawLastPlan === 'pro' || rawLastPlan === 'ultra'
+      ? rawLastPlan
+      : undefined;
+
+  return {
+    uid,
+    name: String(data.name || fallbackName),
+    email: data.email ? String(data.email) : undefined,
+    phone: data.phone ? String(data.phone) : undefined,
+    authProvider: (data.authProvider as UserProfile['authProvider']) || fallbackProvider,
+    activePlan,
+    activeModel: String(data.activeModel || PLAN_CATALOG[activePlan].modelId),
+    subscriptionStatus,
+    subscriptionStartedAt:
+      typeof data.subscriptionStartedAt === 'number' && data.subscriptionStartedAt > 0
+        ? data.subscriptionStartedAt
+        : undefined,
+    subscriptionExpiresAt:
+      typeof data.subscriptionExpiresAt === 'number' && data.subscriptionExpiresAt > 0
+        ? data.subscriptionExpiresAt
+        : undefined,
+    billingCycleStart:
+      typeof data.billingCycleStart === 'number' && data.billingCycleStart > 0
+        ? data.billingCycleStart
+        : undefined,
+    billingCycleEnd:
+      typeof data.billingCycleEnd === 'number' && data.billingCycleEnd > 0
+        ? data.billingCycleEnd
+        : undefined,
+    lastSubscriptionPlan,
+    dailyUsageDate: data.dailyUsageDate ? String(data.dailyUsageDate) : undefined,
+    dailyMessagesUsed: Number(data.dailyMessagesUsed || 0),
+    monthlyUsageKey: data.monthlyUsageKey ? String(data.monthlyUsageKey) : undefined,
+    monthlyMessagesUsed: Number(data.monthlyMessagesUsed || 0),
+    voiceLanguage: (data.voiceLanguage as AgentSettings['voiceLanguage']) || 'hinglish',
+    preferredVoice: data.preferredVoice ? String(data.preferredVoice) : DEFAULT_VOICE_ID,
+    securityShieldAlwaysOn:
+      typeof data.securityShieldAlwaysOn === 'boolean'
+        ? data.securityShieldAlwaysOn
+        : true,
+    callSecretaryEnabled:
+      typeof data.callSecretaryEnabled === 'boolean'
+        ? data.callSecretaryEnabled
+        : true,
+    enabledApps: sanitizeEnabledApps(data.enabledApps as Record<string, unknown> | undefined),
+    isSuspended: Boolean(data.isSuspended),
+    suspendedReason: data.suspendedReason ? String(data.suspendedReason) : undefined,
+    totalPromptTokens: Number(data.totalPromptTokens || 0),
+    totalCompletionTokens: Number(data.totalCompletionTokens || 0),
+    totalTokensUsed: Number(data.totalTokensUsed || 0),
+    dailyTokenDate: data.dailyTokenDate ? String(data.dailyTokenDate) : undefined,
+    dailyTokensUsed: Number(data.dailyTokensUsed || 0),
+    estimatedTokenCostInr: Number(data.estimatedTokenCostInr || 0),
+    walletMessageCredits: Number(data.walletMessageCredits || 0),
+    walletMessagesConsumed: Number(data.walletMessagesConsumed || 0),
+    walletTokenBonus: Number(data.walletTokenBonus || 0),
+    createdAt: toMillis(data.createdAt),
+    updatedAt: toMillis(data.updatedAt),
+  };
+}
+
 export async function ensureUserProfile(
   fbUser: FirebaseUser,
   authProvider: 'google' | 'phone' | 'email'
@@ -129,43 +237,12 @@ export async function ensureUserProfile(
   try {
     const snap = await getDoc(userDocRef);
     if (snap.exists()) {
-      const data = snap.data();
-      return {
-        uid: fbUser.uid,
-        name: String(data.name || fbUser.displayName || 'User'),
-        email: data.email ? String(data.email) : undefined,
-        phone: data.phone ? String(data.phone) : undefined,
-        authProvider: (data.authProvider as UserProfile['authProvider']) || authProvider,
-        activePlan: (data.activePlan as PlanTier) || 'free',
-        activeModel: String(data.activeModel || PLAN_CATALOG.free.modelId),
-        voiceLanguage: (data.voiceLanguage as AgentSettings['voiceLanguage']) || 'hinglish',
-        preferredVoice: data.preferredVoice ? String(data.preferredVoice) : DEFAULT_VOICE_ID,
-        securityShieldAlwaysOn:
-          typeof data.securityShieldAlwaysOn === 'boolean'
-            ? data.securityShieldAlwaysOn
-            : true,
-        callSecretaryEnabled:
-          typeof data.callSecretaryEnabled === 'boolean'
-            ? data.callSecretaryEnabled
-            : true,
-        enabledApps: {
-          ...DEFAULT_AGENT_SETTINGS.enabledApps,
-          ...(data.enabledApps || {}),
-        },
-        isSuspended: Boolean(data.isSuspended),
-        suspendedReason: data.suspendedReason ? String(data.suspendedReason) : undefined,
-        totalPromptTokens: Number(data.totalPromptTokens || 0),
-        totalCompletionTokens: Number(data.totalCompletionTokens || 0),
-        totalTokensUsed: Number(data.totalTokensUsed || 0),
-        dailyTokenDate: data.dailyTokenDate ? String(data.dailyTokenDate) : undefined,
-        dailyTokensUsed: Number(data.dailyTokensUsed || 0),
-        estimatedTokenCostInr: Number(data.estimatedTokenCostInr || 0),
-        walletMessageCredits: Number(data.walletMessageCredits || 0),
-        walletMessagesConsumed: Number(data.walletMessagesConsumed || 0),
-        walletTokenBonus: Number(data.walletTokenBonus || 0),
-        createdAt: toMillis(data.createdAt),
-        updatedAt: toMillis(data.updatedAt),
-      };
+      return mapUserProfileDoc(
+        fbUser.uid,
+        snap.data() as Record<string, unknown>,
+        fbUser.displayName || 'User',
+        authProvider
+      );
     }
 
     const displayName = (
@@ -181,6 +258,10 @@ export async function ensureUserProfile(
       authProvider,
       activePlan: 'free',
       activeModel: PLAN_CATALOG.free.modelId,
+      subscriptionStatus: 'free',
+      subscriptionExpiresAt: 0,
+      dailyMessagesUsed: 0,
+      monthlyMessagesUsed: 0,
       voiceLanguage: DEFAULT_AGENT_SETTINGS.voiceLanguage,
       preferredVoice: DEFAULT_AGENT_SETTINGS.preferredVoice || DEFAULT_VOICE_ID,
       securityShieldAlwaysOn: DEFAULT_AGENT_SETTINGS.securityShieldAlwaysOn,
@@ -202,6 +283,9 @@ export async function ensureUserProfile(
       authProvider,
       activePlan: 'free',
       activeModel: PLAN_CATALOG.free.modelId,
+      subscriptionStatus: 'free',
+      dailyMessagesUsed: 0,
+      monthlyMessagesUsed: 0,
       voiceLanguage: DEFAULT_AGENT_SETTINGS.voiceLanguage,
       preferredVoice: DEFAULT_AGENT_SETTINGS.preferredVoice || DEFAULT_VOICE_ID,
       securityShieldAlwaysOn: DEFAULT_AGENT_SETTINGS.securityShieldAlwaysOn,
@@ -224,45 +308,12 @@ export function subscribeUserProfile(
     doc(db, 'users', uid),
     (snap) => {
       if (!snap.exists()) return;
-      const data = snap.data();
-      onData({
-        uid,
-        name: String(data.name || 'User'),
-        email: data.email ? String(data.email) : undefined,
-        phone: data.phone ? String(data.phone) : undefined,
-        authProvider: (data.authProvider as UserProfile['authProvider']) || 'google',
-        activePlan: (data.activePlan as PlanTier) || 'free',
-        activeModel: String(data.activeModel || PLAN_CATALOG.free.modelId),
-        voiceLanguage: (data.voiceLanguage as AgentSettings['voiceLanguage']) || 'hinglish',
-        preferredVoice: data.preferredVoice ? String(data.preferredVoice) : DEFAULT_VOICE_ID,
-        securityShieldAlwaysOn:
-          typeof data.securityShieldAlwaysOn === 'boolean'
-            ? data.securityShieldAlwaysOn
-            : true,
-        callSecretaryEnabled:
-          typeof data.callSecretaryEnabled === 'boolean'
-            ? data.callSecretaryEnabled
-            : true,
-        enabledApps: {
-          ...DEFAULT_AGENT_SETTINGS.enabledApps,
-          ...(data.enabledApps || {}),
-        },
-        isSuspended: Boolean(data.isSuspended),
-        suspendedReason: data.suspendedReason ? String(data.suspendedReason) : undefined,
-        totalPromptTokens: Number(data.totalPromptTokens || 0),
-        totalCompletionTokens: Number(data.totalCompletionTokens || 0),
-        totalTokensUsed: Number(data.totalTokensUsed || 0),
-        dailyTokenDate: data.dailyTokenDate ? String(data.dailyTokenDate) : undefined,
-        dailyTokensUsed: Number(data.dailyTokensUsed || 0),
-        estimatedTokenCostInr: Number(data.estimatedTokenCostInr || 0),
-        walletMessageCredits: Number(data.walletMessageCredits || 0),
-        walletMessagesConsumed: Number(data.walletMessagesConsumed || 0),
-        walletTokenBonus: Number(data.walletTokenBonus || 0),
-        createdAt: toMillis(data.createdAt),
-        updatedAt: toMillis(data.updatedAt),
-      });
+      onData(mapUserProfileDoc(uid, snap.data() as Record<string, unknown>));
     },
-    (error) => handleFirestoreError(error, OperationType.GET, path)
+    (error) => {
+      if (!auth.currentUser) return;
+      console.error(`Firestore listener GET error (${path}):`, error instanceof Error ? error.message : String(error));
+    }
   );
 }
 
@@ -271,13 +322,19 @@ export async function updateAgentSettingsInCloud(
   settings: AgentSettings
 ): Promise<void> {
   const path = `users/${uid}`;
+  const validLang =
+    settings.voiceLanguage === 'en-IN' ||
+    settings.voiceLanguage === 'hi-IN' ||
+    settings.voiceLanguage === 'hinglish'
+      ? settings.voiceLanguage
+      : 'hinglish';
   try {
     await updateDoc(doc(db, 'users', uid), {
-      voiceLanguage: settings.voiceLanguage,
+      voiceLanguage: validLang,
       preferredVoice: (settings.preferredVoice || DEFAULT_VOICE_ID).slice(0, 64),
-      securityShieldAlwaysOn: settings.securityShieldAlwaysOn,
-      callSecretaryEnabled: settings.callSecretaryEnabled,
-      enabledApps: stripUndefinedDeep(settings.enabledApps),
+      securityShieldAlwaysOn: Boolean(settings.securityShieldAlwaysOn),
+      callSecretaryEnabled: Boolean(settings.callSecretaryEnabled),
+      enabledApps: sanitizeEnabledApps(settings.enabledApps),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -293,29 +350,56 @@ export async function updateUserPlanInCloud(
   status: 'verified' | 'downgraded'
 ): Promise<void> {
   const userPath = `users/${uid}`;
-  const planSpec = PLAN_CATALOG[plan];
+  if (plan !== 'free' || status !== 'downgraded') {
+    throw new Error(
+      'Paid subscriptions must be verified and activated via UTR or Admin approval.'
+    );
+  }
+  const freeSpec = PLAN_CATALOG.free;
   try {
-    await updateDoc(doc(db, 'users', uid), {
-      activePlan: plan,
-      activeModel: planSpec.modelId,
+    const snap = await getDoc(doc(db, 'users', uid));
+    const prevPlan: PlanTier =
+      snap.exists() && (snap.data().activePlan === 'pro' || snap.data().activePlan === 'ultra')
+        ? snap.data().activePlan
+        : 'free';
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', uid), {
+      activePlan: 'free',
+      activeModel: freeSpec.modelId,
+      subscriptionStatus: 'cancelled',
+      subscriptionExpiresAt: 0,
+      billingCycleStart: 0,
+      billingCycleEnd: 0,
+      lastSubscriptionPlan: prevPlan,
       updatedAt: serverTimestamp(),
     });
 
     const payId = generateId('pay');
-    const payPath = `users/${uid}/payments/${payId}`;
-    try {
-      await setDoc(doc(db, 'users', uid, 'payments', payId), {
-        uid,
-        plan,
-        amountInr: status === 'downgraded' ? 0 : planSpec.priceInr,
-        orderId: orderId.slice(0, 128),
-        paymentId: paymentId.slice(0, 128),
-        status,
-        createdAt: serverTimestamp(),
-      });
-    } catch (payErr) {
-      handleFirestoreError(payErr, OperationType.CREATE, payPath);
-    }
+    batch.set(doc(db, 'users', uid, 'payments', payId), {
+      uid,
+      plan: 'free',
+      amountInr: 0,
+      orderId: orderId.slice(0, 128),
+      paymentId: paymentId.slice(0, 128),
+      status: 'downgraded',
+      createdAt: serverTimestamp(),
+    });
+
+    const histId = generateId('sub');
+    batch.set(doc(db, 'users', uid, 'subscriptionHistory', histId), {
+      uid,
+      plan: 'free',
+      previousPlan: prevPlan,
+      action: 'downgraded',
+      amountInr: 0,
+      paymentRef: orderId.slice(0, 128),
+      note: 'Returned to permanently Free Plan (₹0).',
+      expiresAt: 0,
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, userPath);
   }
@@ -346,7 +430,11 @@ export function subscribeChats(
       });
       onData(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      onData([]);
+      if (!auth.currentUser) return;
+      console.error(`Firestore listener LIST error (${path}):`, error instanceof Error ? error.message : String(error));
+    }
   );
 }
 
@@ -433,7 +521,11 @@ export function subscribeMessages(
       });
       onData(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      onData([]);
+      if (!auth.currentUser) return;
+      console.error(`Firestore listener LIST error (${path}):`, error instanceof Error ? error.message : String(error));
+    }
   );
 }
 
@@ -527,7 +619,11 @@ export function subscribeHisab(
         })
       );
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      onData([]);
+      if (!auth.currentUser) return;
+      console.error(`Firestore listener LIST error (${path}):`, error instanceof Error ? error.message : String(error));
+    }
   );
 }
 
@@ -591,7 +687,11 @@ export function subscribeNotes(
       );
       onData(decryptedNotes);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      onData([]);
+      if (!auth.currentUser) return;
+      console.error(`Firestore listener LIST error (${path}):`, error instanceof Error ? error.message : String(error));
+    }
   );
 }
 
@@ -652,7 +752,11 @@ export function subscribeCodeSnippets(
         })
       );
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      onData([]);
+      if (!auth.currentUser) return;
+      console.error(`Firestore listener LIST error (${path}):`, error instanceof Error ? error.message : String(error));
+    }
   );
 }
 
@@ -716,7 +820,11 @@ export function subscribeMediaItems(
         })
       );
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      onData([]);
+      if (!auth.currentUser) return;
+      console.error(`Firestore listener LIST error (${path}):`, error instanceof Error ? error.message : String(error));
+    }
   );
 }
 
@@ -892,7 +1000,11 @@ export function subscribePayments(
         })
       );
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      onData([]);
+      if (!auth.currentUser) return;
+      console.error(`Firestore listener LIST error (${path}):`, error instanceof Error ? error.message : String(error));
+    }
   );
 }
 
@@ -941,7 +1053,11 @@ export function subscribeCallLogs(
       );
       onData(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      onData([]);
+      if (!auth.currentUser) return;
+      console.error(`Firestore listener LIST error (${path}):`, error instanceof Error ? error.message : String(error));
+    }
   );
 }
 
@@ -1035,7 +1151,11 @@ export function subscribeAlarms(
         })
       );
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      onData([]);
+      if (!auth.currentUser) return;
+      console.error(`Firestore listener LIST error (${path}):`, error instanceof Error ? error.message : String(error));
+    }
   );
 }
 
@@ -1126,8 +1246,9 @@ export function subscribePaymentSettings(
       onData({
         upiVpa: String(data.upiVpa || DEFAULT_PAYMENT_SETTINGS.upiVpa),
         merchantName: String(data.merchantName || DEFAULT_PAYMENT_SETTINGS.merchantName),
-        proPriceInr: Number(data.proPriceInr || DEFAULT_PAYMENT_SETTINGS.proPriceInr),
-        ultraPriceInr: Number(data.ultraPriceInr || DEFAULT_PAYMENT_SETTINGS.ultraPriceInr),
+        // Permanent product pricing locked at ₹399 (Pro) and ₹599 (Ultra Pro)
+        proPriceInr: PERMANENT_PLAN_PRICES_INR.pro,
+        ultraPriceInr: PERMANENT_PLAN_PRICES_INR.ultra,
         paymentsEnabled:
           typeof data.paymentsEnabled === 'boolean' ? data.paymentsEnabled : true,
         qrMode: data.qrMode === 'custom' ? 'custom' : 'dynamic',
@@ -1139,7 +1260,11 @@ export function subscribePaymentSettings(
         updatedAt: toMillis(data.updatedAt),
       });
     },
-    (error) => handleFirestoreError(error, OperationType.GET, path)
+    (error) => {
+      onData(DEFAULT_PAYMENT_SETTINGS);
+      if (!auth.currentUser) return;
+      console.error(`Firestore listener GET error (${path}):`, error instanceof Error ? error.message : String(error));
+    }
   );
 }
 
@@ -1151,11 +1276,8 @@ export async function savePaymentSettings(
   const payload: Record<string, unknown> = {
     upiVpa: next.upiVpa.trim().slice(0, 120),
     merchantName: next.merchantName.trim().slice(0, 120),
-    proPriceInr: Math.max(1, Math.min(100000, Math.round(Number(next.proPriceInr) || 299))),
-    ultraPriceInr: Math.max(
-      1,
-      Math.min(100000, Math.round(Number(next.ultraPriceInr) || 399))
-    ),
+    proPriceInr: PERMANENT_PLAN_PRICES_INR.pro,
+    ultraPriceInr: PERMANENT_PLAN_PRICES_INR.ultra,
     paymentsEnabled: Boolean(next.paymentsEnabled),
     qrMode: next.qrMode === 'custom' ? 'custom' : 'dynamic',
     updatedBy: adminEmail.trim().slice(0, 160),
@@ -1253,6 +1375,9 @@ export async function submitPaymentVerificationRequest(params: {
 }): Promise<string> {
   const reqId = generateId('preq');
   const path = `paymentRequests/${reqId}`;
+  const normalizedUtr =
+    params.utrNumber?.trim().slice(0, 64) ||
+    (params.screenshotUrl?.trim() ? 'SCREENSHOT_ATTACHED' : 'UPI_INTENT_PENDING');
   const payload: Record<string, unknown> = {
     uid: params.uid,
     userEmail: (params.userEmail || 'No email').slice(0, 160),
@@ -1261,7 +1386,7 @@ export async function submitPaymentVerificationRequest(params: {
     requestedPlan: params.requestedPlan,
     amountInr: Math.max(1, Math.min(100000, Math.round(params.amountInr))),
     transactionRef: params.transactionRef.slice(0, 128),
-    utrNumber: params.utrNumber.trim().slice(0, 64),
+    utrNumber: normalizedUtr,
     status: 'pending',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -1281,6 +1406,25 @@ export async function submitPaymentVerificationRequest(params: {
 
   try {
     await setDoc(doc(db, 'paymentRequests', reqId), payload);
+    try {
+      const histId = generateId('sub');
+      const isDirectUpiNoUtr = normalizedUtr === 'UPI_INTENT_PENDING';
+      await setDoc(doc(db, 'users', params.uid, 'subscriptionHistory', histId), {
+        uid: params.uid,
+        plan: params.requestedPlan,
+        previousPlan: params.currentPlan,
+        action: 'payment_submitted',
+        amountInr: Math.max(1, Math.min(100000, Math.round(params.amountInr))),
+        paymentRef: params.transactionRef.slice(0, 128),
+        utrNumber: normalizedUtr,
+        note: isDirectUpiNoUtr
+          ? `Direct UPI upgrade request submitted for ${PLAN_CATALOG[params.requestedPlan].name} verification.`
+          : `Submitted UPI payment proof (${normalizedUtr}) for ${PLAN_CATALOG[params.requestedPlan].name} verification.`,
+        createdAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-fatal if history append is delayed
+    }
     return reqId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -1301,7 +1445,11 @@ export function subscribeUserPaymentRequests(
         .sort((a, b) => b.createdAt - a.createdAt);
       onData(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      onData([]);
+      if (!auth.currentUser) return;
+      console.error(`Firestore listener LIST error (${path}):`, error instanceof Error ? error.message : String(error));
+    }
   );
 }
 
@@ -1337,90 +1485,148 @@ function mapPaymentVerificationRequest(
 }
 
 export function subscribeAllUsersForAdmin(
-  onData: (users: UserProfile[]) => void
+  onData: (users: UserProfile[]) => void,
+  onError?: (message: string) => void
 ): Unsubscribe {
   const path = 'users';
   return onSnapshot(
     collection(db, 'users'),
     (snap) => {
-      const items: UserProfile[] = snap.docs
-        .map((d) => {
-          const data = d.data();
-          return {
-            uid: d.id,
-            name: String(data.name || 'User'),
-            email: data.email ? String(data.email) : undefined,
-            phone: data.phone ? String(data.phone) : undefined,
-            authProvider: (data.authProvider as UserProfile['authProvider']) || 'google',
-            activePlan: (data.activePlan as PlanTier) || 'free',
-            activeModel: String(data.activeModel || PLAN_CATALOG.free.modelId),
-            voiceLanguage:
-              (data.voiceLanguage as AgentSettings['voiceLanguage']) || 'hinglish',
-            preferredVoice: data.preferredVoice
-              ? String(data.preferredVoice)
-              : DEFAULT_VOICE_ID,
-            securityShieldAlwaysOn:
-              typeof data.securityShieldAlwaysOn === 'boolean'
-                ? data.securityShieldAlwaysOn
-                : true,
-            callSecretaryEnabled:
-              typeof data.callSecretaryEnabled === 'boolean'
-                ? data.callSecretaryEnabled
-                : true,
-            enabledApps: {
-              ...DEFAULT_AGENT_SETTINGS.enabledApps,
-              ...(data.enabledApps || {}),
-            },
-            isSuspended: Boolean(data.isSuspended),
-            suspendedReason: data.suspendedReason ? String(data.suspendedReason) : undefined,
-            totalPromptTokens: Number(data.totalPromptTokens || 0),
-            totalCompletionTokens: Number(data.totalCompletionTokens || 0),
-            totalTokensUsed: Number(data.totalTokensUsed || 0),
-            dailyTokenDate: data.dailyTokenDate ? String(data.dailyTokenDate) : undefined,
-            dailyTokensUsed: Number(data.dailyTokensUsed || 0),
-            estimatedTokenCostInr: Number(data.estimatedTokenCostInr || 0),
-            walletMessageCredits: Number(data.walletMessageCredits || 0),
-            walletMessagesConsumed: Number(data.walletMessagesConsumed || 0),
-            walletTokenBonus: Number(data.walletTokenBonus || 0),
-            createdAt: toMillis(data.createdAt),
-            updatedAt: toMillis(data.updatedAt),
-          } satisfies UserProfile;
-        })
+      const docs = Array.isArray(snap?.docs) ? snap.docs : [];
+      const items: UserProfile[] = docs
+        .map((d) => mapUserProfileDoc(d.id, (d.data() || {}) as Record<string, unknown>))
         .sort((a, b) => b.createdAt - a.createdAt);
       onData(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      onData([]);
+      if (!auth.currentUser) return;
+      const msg = error instanceof Error ? error.message : String(error);
+      console.error(`Firestore admin LIST error (${path}):`, msg);
+      onError?.(`Unable to load Users (${msg}).`);
+    }
   );
 }
 
 export function subscribeAllPaymentRequestsForAdmin(
-  onData: (requests: PaymentVerificationRequest[]) => void
+  onData: (requests: PaymentVerificationRequest[]) => void,
+  onError?: (message: string) => void
 ): Unsubscribe {
   const path = 'paymentRequests';
   return onSnapshot(
     collection(db, 'paymentRequests'),
     (snap) => {
-      const items = snap.docs
-        .map((d) => mapPaymentVerificationRequest(d.id, d.data()))
+      const docs = Array.isArray(snap?.docs) ? snap.docs : [];
+      const items = docs
+        .map((d) => mapPaymentVerificationRequest(d.id, (d.data() || {}) as Record<string, unknown>))
         .sort((a, b) => b.createdAt - a.createdAt);
       onData(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      onData([]);
+      if (!auth.currentUser) return;
+      const msg = error instanceof Error ? error.message : String(error);
+      console.error(`Firestore admin LIST error (${path}):`, msg);
+      onError?.(`Unable to load Transactions / UTR queue (${msg}).`);
+    }
   );
 }
 
 export async function adminUpdateUserPlan(
   targetUid: string,
-  plan: PlanTier
+  plan: PlanTier,
+  options?: {
+    adminEmail?: string;
+    mode?: 'change' | 'renew';
+    note?: string;
+  }
 ): Promise<void> {
   const userPath = `users/${targetUid}`;
-  const planSpec = PLAN_CATALOG[plan];
   try {
-    await updateDoc(doc(db, 'users', targetUid), {
+    if (options?.adminEmail) {
+      const res = await fetchWithFirebaseAuth('/api/subscription/admin-update', {
+        method: 'POST',
+        body: JSON.stringify({
+          adminEmail: options.adminEmail,
+          targetUid,
+          plan,
+          mode: options.mode || 'change',
+          note: options.note,
+        }),
+      });
+      const parsed = await safeParseJsonResponse(res, '/api/subscription/admin-update');
+      if (parsed.ok) {
+        return;
+      }
+      if (res.status === 401 || res.status === 403 || res.status === 400) {
+        throw new Error(parsed.errorMessage || 'Admin authorization failed.');
+      }
+    }
+
+    // Direct Firestore fallback (admin rules enforce isAdmin())
+    const snap = await getDoc(doc(db, 'users', targetUid));
+    const existingData = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
+    const prevPlan: PlanTier =
+      existingData.activePlan === 'pro' || existingData.activePlan === 'ultra'
+        ? existingData.activePlan
+        : 'free';
+    const existingExp = Number(existingData.subscriptionExpiresAt || 0);
+    const now = Date.now();
+    const isRenewal = options?.mode === 'renew' && plan !== 'free';
+    const nextExpiresAt =
+      plan === 'free'
+        ? 0
+        : isRenewal && existingExp > now
+          ? existingExp + SUBSCRIPTION_BILLING_PERIOD_MS
+          : now + SUBSCRIPTION_BILLING_PERIOD_MS;
+    const cycleStart = plan === 'free' ? 0 : now;
+    const cycleEnd = plan === 'free' ? 0 : now + SUBSCRIPTION_BILLING_PERIOD_MS;
+    const monthlyKey = plan === 'free' ? undefined : `${plan}_cycle_${cycleStart}`;
+
+    const userUpdate: Record<string, unknown> = {
       activePlan: plan,
-      activeModel: planSpec.modelId,
+      activeModel: PLAN_CATALOG[plan].modelId,
+      subscriptionStatus: plan === 'free' ? 'free' : 'active',
+      subscriptionStartedAt: plan === 'free' ? 0 : now,
+      subscriptionExpiresAt: nextExpiresAt,
+      billingCycleStart: cycleStart,
+      billingCycleEnd: cycleEnd,
+      lastSubscriptionPlan: prevPlan,
       updatedAt: serverTimestamp(),
+    };
+    if (plan !== 'free' && monthlyKey) {
+      userUpdate.monthlyUsageKey = monthlyKey;
+      userUpdate.monthlyMessagesUsed = 0;
+    }
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', targetUid), userUpdate);
+
+    const action: SubscriptionHistoryAction =
+      plan === 'free'
+        ? 'downgraded'
+        : isRenewal
+          ? 'renewed'
+          : prevPlan === 'pro' && plan === 'ultra'
+            ? 'upgraded'
+            : 'activated';
+
+    const histId = generateId('sub');
+    batch.set(doc(db, 'users', targetUid, 'subscriptionHistory', histId), {
+      uid: targetUid,
+      plan,
+      previousPlan: prevPlan,
+      action,
+      amountInr: PERMANENT_PLAN_PRICES_INR[plan],
+      note:
+        options?.note?.trim().slice(0, 300) ||
+        `Admin updated subscription to ${PLAN_CATALOG[plan].name}.`,
+      actorEmail: (options?.adminEmail || 'admin').slice(0, 160),
+      expiresAt: nextExpiresAt,
+      createdAt: serverTimestamp(),
     });
+
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, userPath);
   }
@@ -1446,11 +1652,37 @@ export async function adminSetUserSuspended(
 export async function adminApprovePaymentRequest(
   request: PaymentVerificationRequest,
   targetPlan: Exclude<PlanTier, 'free'>,
-  adminNote = 'Verified & approved by Super Admin'
+  adminNote = 'Verified & approved by Super Admin',
+  actorEmail = 'admin'
 ): Promise<void> {
   const reqPath = `paymentRequests/${request.id}`;
   const planSpec = PLAN_CATALOG[targetPlan];
   try {
+    const reqSnap = await getDoc(doc(db, 'paymentRequests', request.id));
+    if (reqSnap.exists() && reqSnap.data()?.status === 'approved') {
+      throw new Error('This payment request has already been verified and approved.');
+    }
+
+    const userSnap = await getDoc(doc(db, 'users', request.uid));
+    const userData = userSnap.exists() ? (userSnap.data() as Record<string, unknown>) : {};
+    const prevPlan: PlanTier =
+      userData.activePlan === 'pro' || userData.activePlan === 'ultra'
+        ? userData.activePlan
+        : request.currentPlan || 'free';
+    const existingExp = Number(userData.subscriptionExpiresAt || 0);
+    const now = Date.now();
+    const isRenewal = prevPlan === targetPlan && existingExp > now;
+    const nextExpiresAt = isRenewal
+      ? existingExp + SUBSCRIPTION_BILLING_PERIOD_MS
+      : now + SUBSCRIPTION_BILLING_PERIOD_MS;
+    const cycleStart = now;
+    const cycleEnd = now + SUBSCRIPTION_BILLING_PERIOD_MS;
+    const action: SubscriptionHistoryAction = isRenewal
+      ? 'renewed'
+      : prevPlan === 'pro' && targetPlan === 'ultra'
+        ? 'upgraded'
+        : 'activated';
+
     const batch = writeBatch(db);
     batch.update(doc(db, 'paymentRequests', request.id), {
       status: 'approved',
@@ -1460,9 +1692,58 @@ export async function adminApprovePaymentRequest(
     batch.update(doc(db, 'users', request.uid), {
       activePlan: targetPlan,
       activeModel: planSpec.modelId,
+      subscriptionStatus: 'active',
+      subscriptionStartedAt: now,
+      subscriptionExpiresAt: nextExpiresAt,
+      billingCycleStart: cycleStart,
+      billingCycleEnd: cycleEnd,
+      lastSubscriptionPlan: prevPlan,
+      monthlyUsageKey: `${targetPlan}_cycle_${cycleStart}`,
+      monthlyMessagesUsed: 0,
       updatedAt: serverTimestamp(),
     });
+    const payId = generateId('pay');
+    batch.set(doc(db, 'users', request.uid, 'payments', payId), {
+      uid: request.uid,
+      plan: targetPlan,
+      amountInr: Math.max(0, Math.round(request.amountInr)),
+      orderId: (request.transactionRef || request.id).slice(0, 128),
+      paymentId: (request.utrNumber || 'UTR_VERIFIED').slice(0, 128),
+      status: 'verified',
+      createdAt: serverTimestamp(),
+    });
+    const histId = generateId('sub');
+    batch.set(doc(db, 'users', request.uid, 'subscriptionHistory', histId), {
+      uid: request.uid,
+      plan: targetPlan,
+      previousPlan: prevPlan,
+      action,
+      amountInr: Math.max(0, Math.round(request.amountInr)),
+      paymentRef: request.transactionRef.slice(0, 128),
+      utrNumber: request.utrNumber.slice(0, 64),
+      note: adminNote.slice(0, 300),
+      actorEmail: actorEmail.slice(0, 160),
+      expiresAt: nextExpiresAt,
+      createdAt: serverTimestamp(),
+    });
     await batch.commit();
+
+    // Sync server quota ledger cleanly (non-blocking if Firestore commit succeeded)
+    try {
+      const res = await fetchWithFirebaseAuth('/api/payments/admin-verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          adminEmail: actorEmail,
+          targetUid: request.uid,
+          decision: 'approve',
+          plan: targetPlan,
+          utrNumber: request.utrNumber,
+        }),
+      });
+      await safeParseJsonResponse(res, '/api/payments/admin-verify');
+    } catch {
+      // Non-fatal; server also reads Firestore users/{uid} authoritatively
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, reqPath);
   }
@@ -1471,7 +1752,8 @@ export async function adminApprovePaymentRequest(
 export async function adminRejectPaymentRequest(
   request: PaymentVerificationRequest,
   downgradeToFree = true,
-  adminNote = 'UTR rejected / reverted by Super Admin'
+  adminNote = 'UTR rejected / reverted by Super Admin',
+  actorEmail = 'admin'
 ): Promise<void> {
   const reqPath = `paymentRequests/${request.id}`;
   const freeSpec = PLAN_CATALOG.free;
@@ -1486,12 +1768,106 @@ export async function adminRejectPaymentRequest(
       batch.update(doc(db, 'users', request.uid), {
         activePlan: 'free',
         activeModel: freeSpec.modelId,
+        subscriptionStatus: 'free',
+        subscriptionExpiresAt: 0,
+        billingCycleStart: 0,
+        billingCycleEnd: 0,
+        lastSubscriptionPlan: request.currentPlan || 'free',
         updatedAt: serverTimestamp(),
       });
     }
+    const histId = generateId('sub');
+    batch.set(doc(db, 'users', request.uid, 'subscriptionHistory', histId), {
+      uid: request.uid,
+      plan: downgradeToFree ? 'free' : request.requestedPlan,
+      previousPlan: request.currentPlan,
+      action: 'payment_rejected',
+      amountInr: Math.max(0, Math.round(request.amountInr)),
+      paymentRef: request.transactionRef.slice(0, 128),
+      utrNumber: request.utrNumber.slice(0, 64),
+      note: adminNote.slice(0, 300),
+      actorEmail: actorEmail.slice(0, 160),
+      expiresAt: 0,
+      createdAt: serverTimestamp(),
+    });
     await batch.commit();
+
+    try {
+      const res = await fetchWithFirebaseAuth('/api/payments/admin-verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          adminEmail: actorEmail,
+          targetUid: request.uid,
+          decision: 'reject',
+          utrNumber: request.utrNumber,
+        }),
+      });
+      await safeParseJsonResponse(res, '/api/payments/admin-verify');
+    } catch {
+      // Non-fatal
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, reqPath);
+  }
+}
+
+export function subscribeUserSubscriptionHistory(
+  uid: string,
+  onData: (entries: SubscriptionHistoryEntry[]) => void
+): Unsubscribe {
+  const path = `users/${uid}/subscriptionHistory`;
+  const q = query(
+    collection(db, 'users', uid, 'subscriptionHistory'),
+    where('uid', '==', uid),
+    orderBy('createdAt', 'desc')
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const docs = Array.isArray(snap?.docs) ? snap.docs : [];
+      onData(
+        docs.map((d) => {
+          const data = (d.data() || {}) as Record<string, unknown>;
+          return {
+            id: d.id,
+            uid: String(data.uid || uid),
+            plan: (data.plan as PlanTier) || 'free',
+            previousPlan: data.previousPlan ? (data.previousPlan as PlanTier) : undefined,
+            action: (data.action as SubscriptionHistoryAction) || 'activated',
+            amountInr: Number(data.amountInr || 0),
+            paymentRef: data.paymentRef ? String(data.paymentRef) : undefined,
+            utrNumber: data.utrNumber ? String(data.utrNumber) : undefined,
+            note: data.note ? String(data.note) : undefined,
+            actorEmail: data.actorEmail ? String(data.actorEmail) : undefined,
+            expiresAt:
+              typeof data.expiresAt === 'number' && data.expiresAt > 0
+                ? data.expiresAt
+                : undefined,
+            createdAt: toMillis(data.createdAt),
+          } satisfies SubscriptionHistoryEntry;
+        })
+      );
+    },
+    (error) => {
+      onData([]);
+      if (!auth.currentUser) return;
+      const msg = error instanceof Error ? error.message : String(error);
+      console.error(`Firestore LIST error (${path}):`, msg);
+    }
+  );
+}
+
+export async function fetchServerSubscriptionStatus(): Promise<SubscriptionUsageSnapshot | null> {
+  try {
+    const res = await fetchWithFirebaseAuth('/api/subscription/status');
+    const parsed = await safeParseJsonResponse<{ subscription?: SubscriptionUsageSnapshot }>(
+      res,
+      '/api/subscription/status'
+    );
+    if (!parsed.ok || !parsed.data?.subscription) return null;
+    return parsed.data.subscription;
+  } catch {
+    return null;
   }
 }
 
@@ -1509,8 +1885,9 @@ export function subscribePricingSettings(
       }
       const data = snap.data();
       onData({
-        proPriceInr: Number(data.proPriceInr || DEFAULT_PRICING_SETTINGS.proPriceInr),
-        ultraPriceInr: Number(data.ultraPriceInr || DEFAULT_PRICING_SETTINGS.ultraPriceInr),
+        // Permanent product plan pricing locked at ₹399 (Pro) and ₹599 (Ultra Pro)
+        proPriceInr: PERMANENT_PLAN_PRICES_INR.pro,
+        ultraPriceInr: PERMANENT_PLAN_PRICES_INR.ultra,
         proSubtitle: data.proSubtitle
           ? String(data.proSubtitle)
           : DEFAULT_PRICING_SETTINGS.proSubtitle,
@@ -1521,7 +1898,11 @@ export function subscribePricingSettings(
         updatedAt: toMillis(data.updatedAt),
       });
     },
-    (error) => handleFirestoreError(error, OperationType.GET, path)
+    (error) => {
+      onData(DEFAULT_PRICING_SETTINGS);
+      if (!auth.currentUser) return;
+      console.error(`Firestore listener GET error (${path}):`, error instanceof Error ? error.message : String(error));
+    }
   );
 }
 
@@ -1531,8 +1912,8 @@ export async function savePricingSettings(
 ): Promise<void> {
   const path = 'config/pricingSettings';
   const payload: Record<string, unknown> = {
-    proPriceInr: Math.max(1, Math.min(100000, Math.round(Number(next.proPriceInr) || 299))),
-    ultraPriceInr: Math.max(1, Math.min(100000, Math.round(Number(next.ultraPriceInr) || 399))),
+    proPriceInr: PERMANENT_PLAN_PRICES_INR.pro,
+    ultraPriceInr: PERMANENT_PLAN_PRICES_INR.ultra,
     updatedBy: adminEmail.trim().slice(0, 160),
     updatedAt: serverTimestamp(),
   };
@@ -1562,21 +1943,47 @@ export function subscribeQuotaSettings(
         return;
       }
       const data = snap.data();
-      const scope =
-        data.limitScope === 'hourly' || data.limitScope === 'session'
+      const scope: QuotaLimitScope =
+        data.limitScope === 'monthly' ||
+        data.limitScope === 'hourly' ||
+        data.limitScope === 'session'
           ? data.limitScope
           : 'daily';
+      const freeDailyLimit = Math.max(
+        1,
+        Number(data.freeDailyLimit ?? data.freeLimit ?? DEFAULT_QUOTA_SETTINGS.freeDailyLimit)
+      );
+      const freeMonthlyLimit = Math.max(
+        freeDailyLimit,
+        Number(data.freeMonthlyLimit ?? DEFAULT_QUOTA_SETTINGS.freeMonthlyLimit ?? 100)
+      );
+      const proMonthlyLimit = Math.max(
+        1,
+        Number(data.proMonthlyLimit ?? data.proLimit ?? PERMANENT_PAID_MONTHLY_QUOTAS.pro)
+      );
+      const ultraMonthlyLimit = Math.max(
+        1,
+        Number(data.ultraMonthlyLimit ?? data.ultraLimit ?? PERMANENT_PAID_MONTHLY_QUOTAS.ultra)
+      );
       onData({
-        enforced: Boolean(data.enforced),
+        enforced: typeof data.enforced === 'boolean' ? data.enforced : true,
         limitScope: scope,
-        freeLimit: Math.max(1, Number(data.freeLimit || DEFAULT_QUOTA_SETTINGS.freeLimit)),
-        proLimit: Math.max(1, Number(data.proLimit || DEFAULT_QUOTA_SETTINGS.proLimit)),
-        ultraLimit: Math.max(1, Number(data.ultraLimit || DEFAULT_QUOTA_SETTINGS.ultraLimit)),
+        freeLimit: freeDailyLimit,
+        proLimit: proMonthlyLimit,
+        ultraLimit: ultraMonthlyLimit,
+        freeDailyLimit,
+        freeMonthlyLimit,
+        proMonthlyLimit,
+        ultraMonthlyLimit,
         updatedBy: String(data.updatedBy || DEFAULT_QUOTA_SETTINGS.updatedBy),
         updatedAt: toMillis(data.updatedAt),
       });
     },
-    (error) => handleFirestoreError(error, OperationType.GET, path)
+    (error) => {
+      onData(DEFAULT_QUOTA_SETTINGS);
+      if (!auth.currentUser) return;
+      console.error(`Firestore listener GET error (${path}):`, error instanceof Error ? error.message : String(error));
+    }
   );
 }
 
@@ -1585,12 +1992,43 @@ export async function saveQuotaSettings(
   next: Omit<QuotaSettingsConfig, 'updatedAt' | 'updatedBy'>
 ): Promise<void> {
   const path = 'config/quotaSettings';
+  const freeDaily = Math.max(
+    1,
+    Math.min(10000, Math.round(Number(next.freeDailyLimit ?? next.freeLimit) || 10))
+  );
+  const freeMonthly = Math.max(
+    freeDaily,
+    Math.min(10000, Math.round(Number(next.freeMonthlyLimit ?? 100) || 100))
+  );
+  const proMonthly = Math.max(
+    1,
+    Math.min(
+      10000,
+      Math.round(
+        Number(next.proMonthlyLimit ?? next.proLimit) || PERMANENT_PAID_MONTHLY_QUOTAS.pro
+      )
+    )
+  );
+  const ultraMonthly = Math.max(
+    1,
+    Math.min(
+      10000,
+      Math.round(
+        Number(next.ultraMonthlyLimit ?? next.ultraLimit) ||
+          PERMANENT_PAID_MONTHLY_QUOTAS.ultra
+      )
+    )
+  );
   const payload = {
     enforced: Boolean(next.enforced),
     limitScope: next.limitScope,
-    freeLimit: Math.max(1, Math.min(10000, Math.round(Number(next.freeLimit) || 10))),
-    proLimit: Math.max(1, Math.min(10000, Math.round(Number(next.proLimit) || 50))),
-    ultraLimit: Math.max(1, Math.min(10000, Math.round(Number(next.ultraLimit) || 250))),
+    freeLimit: freeDaily,
+    proLimit: proMonthly,
+    ultraLimit: ultraMonthly,
+    freeDailyLimit: freeDaily,
+    freeMonthlyLimit: freeMonthly,
+    proMonthlyLimit: proMonthly,
+    ultraMonthlyLimit: ultraMonthly,
     updatedBy: adminEmail.trim().slice(0, 160),
     updatedAt: serverTimestamp(),
   };
@@ -1613,17 +2051,25 @@ export function subscribeAppMasterSwitches(
         onData(DEFAULT_APP_MASTER_SWITCHES);
         return;
       }
-      const data = snap.data();
+      const data = (snap.data() || {}) as Record<string, unknown>;
+      const rawApps =
+        data.apps && typeof data.apps === 'object' && !Array.isArray(data.apps)
+          ? (data.apps as Record<string, boolean>)
+          : {};
       onData({
         apps: {
           ...buildDefaultEnabledApps(),
-          ...(data.apps || {}),
+          ...rawApps,
         },
         updatedBy: String(data.updatedBy || DEFAULT_APP_MASTER_SWITCHES.updatedBy),
         updatedAt: toMillis(data.updatedAt),
       });
     },
-    (error) => handleFirestoreError(error, OperationType.GET, path)
+    (error) => {
+      onData(DEFAULT_APP_MASTER_SWITCHES);
+      if (!auth.currentUser) return;
+      console.error(`Firestore GET error (${path}):`, error);
+    }
   );
 }
 
@@ -1650,6 +2096,12 @@ export async function saveAppMasterSwitches(
 }
 
 // Super Admin v2: Global Broadcast Alert Banner (config/broadcastAlert)
+function normalizeAnnouncementAudience(raw: unknown): AnnouncementAudience {
+  return raw === 'free' || raw === 'paid' || raw === 'pro' || raw === 'ultra'
+    ? raw
+    : 'all';
+}
+
 export function subscribeBroadcastAlert(
   onData: (alert: BroadcastAlertConfig) => void
 ): Unsubscribe {
@@ -1670,11 +2122,18 @@ export function subscribeBroadcastAlert(
           data.severity === 'warning' || data.severity === 'promo'
             ? data.severity
             : 'info',
+        audience: normalizeAnnouncementAudience(data.audience),
+        startDate: data.startDate ? String(data.startDate) : '',
+        endDate: data.endDate ? String(data.endDate) : '',
         updatedBy: String(data.updatedBy || DEFAULT_BROADCAST_ALERT.updatedBy),
         updatedAt: toMillis(data.updatedAt),
       });
     },
-    (error) => handleFirestoreError(error, OperationType.GET, path)
+    (error) => {
+      onData(DEFAULT_BROADCAST_ALERT);
+      if (!auth.currentUser) return;
+      console.error(`Firestore listener GET error (${path}):`, error instanceof Error ? error.message : String(error));
+    }
   );
 }
 
@@ -1683,15 +2142,23 @@ export async function saveBroadcastAlert(
   alert: Omit<BroadcastAlertConfig, 'updatedAt' | 'updatedBy'>
 ): Promise<void> {
   const path = 'config/broadcastAlert';
+  const payload: Record<string, unknown> = {
+    active: Boolean(alert.active),
+    title: alert.title.trim().slice(0, 120),
+    message: alert.message.trim().slice(0, 500),
+    severity: alert.severity,
+    audience: normalizeAnnouncementAudience(alert.audience),
+    updatedBy: adminEmail.trim().slice(0, 160),
+    updatedAt: serverTimestamp(),
+  };
+  if (alert.startDate && alert.startDate.trim()) {
+    payload.startDate = alert.startDate.trim().slice(0, 20);
+  }
+  if (alert.endDate && alert.endDate.trim()) {
+    payload.endDate = alert.endDate.trim().slice(0, 20);
+  }
   try {
-    await setDoc(doc(db, 'config', 'broadcastAlert'), {
-      active: Boolean(alert.active),
-      title: alert.title.trim().slice(0, 120),
-      message: alert.message.trim().slice(0, 500),
-      severity: alert.severity,
-      updatedBy: adminEmail.trim().slice(0, 160),
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(doc(db, 'config', 'broadcastAlert'), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -1699,15 +2166,18 @@ export async function saveBroadcastAlert(
 
 // Super Admin v2: Promo Code Generator (/promoCodes/{CODE})
 export function subscribeAllPromoCodesForAdmin(
-  onData: (promos: PromoCodeEntry[]) => void
+  onData: (promos: PromoCodeEntry[]) => void,
+  onError?: (message: string) => void
 ): Unsubscribe {
   const path = 'promoCodes';
   return onSnapshot(
     collection(db, 'promoCodes'),
     (snap) => {
-      const items: PromoCodeEntry[] = snap.docs
+      const docs = Array.isArray(snap?.docs) ? snap.docs : [];
+      const items: PromoCodeEntry[] = docs
         .map((d) => {
-          const data = d.data();
+          const data = (d.data() || {}) as Record<string, unknown>;
+          const maxRedemptions = Number(data.maxRedemptions || 0);
           return {
             code: String(data.code || d.id),
             discountPercent: Number(data.discountPercent || 0),
@@ -1716,6 +2186,7 @@ export function subscribeAllPromoCodesForAdmin(
                 ? data.applicablePlans
                 : 'all',
             validUntil: String(data.validUntil || ''),
+            maxRedemptions: maxRedemptions > 0 ? maxRedemptions : undefined,
             active: Boolean(data.active),
             createdBy: String(data.createdBy || ''),
             createdAt: toMillis(data.createdAt),
@@ -1725,7 +2196,13 @@ export function subscribeAllPromoCodesForAdmin(
         .sort((a, b) => b.createdAt - a.createdAt);
       onData(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      onData([]);
+      if (!auth.currentUser) return;
+      const msg = error instanceof Error ? error.message : String(error);
+      console.error(`Firestore admin LIST error (${path}):`, msg);
+      onError?.(`Unable to load Promo Codes (${msg}).`);
+    }
   );
 }
 
@@ -1736,6 +2213,7 @@ export async function createOrUpdatePromoCode(
     discountPercent: number;
     applicablePlans: 'all' | 'pro' | 'ultra';
     validUntil: string;
+    maxRedemptions?: number;
     active: boolean;
   }
 ): Promise<string> {
@@ -1751,19 +2229,27 @@ export async function createOrUpdatePromoCode(
   const path = `promoCodes/${cleanCode}`;
   const ref = doc(db, 'promoCodes', cleanCode);
   const discountPercent = Math.max(1, Math.min(95, Math.round(promo.discountPercent)));
+  const maxRedemptions =
+    typeof promo.maxRedemptions === 'number' && promo.maxRedemptions > 0
+      ? Math.min(1000000, Math.round(promo.maxRedemptions))
+      : undefined;
 
   try {
     const existingSnap = await getDoc(ref);
     if (existingSnap.exists()) {
-      await updateDoc(ref, {
+      const patch: Record<string, unknown> = {
         discountPercent,
         applicablePlans: promo.applicablePlans,
         validUntil: promo.validUntil,
         active: Boolean(promo.active),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (maxRedemptions !== undefined) {
+        patch.maxRedemptions = maxRedemptions;
+      }
+      await updateDoc(ref, patch);
     } else {
-      await setDoc(ref, {
+      const created: Record<string, unknown> = {
         code: cleanCode,
         discountPercent,
         applicablePlans: promo.applicablePlans,
@@ -1772,7 +2258,11 @@ export async function createOrUpdatePromoCode(
         createdBy: adminEmail.trim().slice(0, 160),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (maxRedemptions !== undefined) {
+        created.maxRedemptions = maxRedemptions;
+      }
+      await setDoc(ref, created);
     }
     return cleanCode;
   } catch (error) {
@@ -1830,6 +2320,13 @@ export async function validatePromoCodeForUser(
     if (!data.active) {
       return { valid: false, reason: 'This promo code is currently paused.' };
     }
+    const maxRedemptions =
+      typeof data.maxRedemptions === 'number' ? data.maxRedemptions : 0;
+    const redemptionsCount =
+      typeof data.redemptionsCount === 'number' ? data.redemptionsCount : 0;
+    if (maxRedemptions > 0 && redemptionsCount >= maxRedemptions) {
+      return { valid: false, reason: 'This promo code has reached its maximum usage limit.' };
+    }
     const validUntil = String(data.validUntil || '');
     const todayKey = new Date().toISOString().slice(0, 10);
     if (validUntil && validUntil < todayKey) {
@@ -1853,6 +2350,7 @@ export async function validatePromoCodeForUser(
         discountPercent: Number(data.discountPercent || 0),
         applicablePlans,
         validUntil,
+        maxRedemptions: maxRedemptions > 0 ? maxRedemptions : undefined,
         active: Boolean(data.active),
         createdBy: String(data.createdBy || ''),
         createdAt: toMillis(data.createdAt),
@@ -1892,15 +2390,17 @@ export async function appendAdminAuditLog(params: {
 }
 
 export function subscribeAdminAuditLogsForAdmin(
-  onData: (logs: AdminAuditLogEntry[]) => void
+  onData: (logs: AdminAuditLogEntry[]) => void,
+  onError?: (message: string) => void
 ): Unsubscribe {
   const path = 'adminAuditLogs';
   return onSnapshot(
     collection(db, 'adminAuditLogs'),
     (snap) => {
-      const items: AdminAuditLogEntry[] = snap.docs
+      const docs = Array.isArray(snap?.docs) ? snap.docs : [];
+      const items: AdminAuditLogEntry[] = docs
         .map((d) => {
-          const data = d.data();
+          const data = (d.data() || {}) as Record<string, unknown>;
           return {
             id: d.id,
             category: (data.category as AuditLogCategory) || 'user',
@@ -1914,7 +2414,13 @@ export function subscribeAdminAuditLogsForAdmin(
         .sort((a, b) => b.createdAt - a.createdAt);
       onData(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      onData([]);
+      if (!auth.currentUser) return;
+      const msg = error instanceof Error ? error.message : String(error);
+      console.error(`Firestore admin LIST error (${path}):`, msg);
+      onError?.(`Unable to load Audit Logs (${msg}).`);
+    }
   );
 }
 
@@ -1976,37 +2482,82 @@ export function getTodayIstDateKey(): string {
   return new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
+export function getCurrentIstMonthKey(nowMs = Date.now()): string {
+  return new Date(nowMs + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 7);
+}
+
 // #1 AI Token Usage Accounting
 export async function recordUserTokenUsage(
   uid: string,
-  currentProfile: UserProfile | null,
+  _currentProfile: UserProfile | null,
   usage: TokenUsageMetrics
 ): Promise<void> {
-  if (!uid || !usage || usage.totalTokens <= 0) return;
+  if (!uid || !usage || !Number.isFinite(usage.totalTokens) || usage.totalTokens <= 0) {
+    return;
+  }
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    return;
+  }
   const path = `users/${uid}`;
+  const userRef = doc(db, 'users', uid);
+  const addPrompt = Number.isFinite(usage.promptTokens)
+    ? Math.max(0, Math.round(usage.promptTokens))
+    : 0;
+  const addCompletion = Number.isFinite(usage.candidatesTokens)
+    ? Math.max(0, Math.round(usage.candidatesTokens))
+    : 0;
+  const addTotal = Number.isFinite(usage.totalTokens)
+    ? Math.max(0, Math.round(usage.totalTokens))
+    : addPrompt + addCompletion;
+  const addCost = Number.isFinite(usage.estimatedCostInr)
+    ? Math.max(0, Number(usage.estimatedCostInr))
+    : 0;
+
   try {
     const todayKey = getTodayIstDateKey();
-    const nextPrompt = Math.max(0, (currentProfile?.totalPromptTokens ?? 0) + usage.promptTokens);
-    const nextCompletion = Math.max(
-      0,
-      (currentProfile?.totalCompletionTokens ?? 0) + usage.candidatesTokens
-    );
-    const nextTotal = Math.max(0, (currentProfile?.totalTokensUsed ?? 0) + usage.totalTokens);
-    const prevDaily =
-      currentProfile?.dailyTokenDate === todayKey ? (currentProfile.dailyTokensUsed ?? 0) : 0;
-    const nextDaily = Math.max(0, prevDaily + usage.totalTokens);
-    const nextCost = Number(
-      ((currentProfile?.estimatedTokenCostInr ?? 0) + usage.estimatedCostInr).toFixed(4)
-    );
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) return;
+      const data = snap.data() as Record<string, unknown>;
 
-    await updateDoc(doc(db, 'users', uid), {
-      totalPromptTokens: nextPrompt,
-      totalCompletionTokens: nextCompletion,
-      totalTokensUsed: nextTotal,
-      dailyTokenDate: todayKey,
-      dailyTokensUsed: nextDaily,
-      estimatedTokenCostInr: nextCost,
-      updatedAt: serverTimestamp(),
+      const existingPrompt =
+        typeof data.totalPromptTokens === 'number' && Number.isFinite(data.totalPromptTokens)
+          ? Math.max(0, data.totalPromptTokens)
+          : 0;
+      const existingCompletion =
+        typeof data.totalCompletionTokens === 'number' && Number.isFinite(data.totalCompletionTokens)
+          ? Math.max(0, data.totalCompletionTokens)
+          : 0;
+      const existingTotal =
+        typeof data.totalTokensUsed === 'number' && Number.isFinite(data.totalTokensUsed)
+          ? Math.max(0, data.totalTokensUsed)
+          : 0;
+      const existingDailyUsed =
+        data.dailyTokenDate === todayKey &&
+        typeof data.dailyTokensUsed === 'number' &&
+        Number.isFinite(data.dailyTokensUsed)
+          ? Math.max(0, data.dailyTokensUsed)
+          : 0;
+      const existingCost =
+        typeof data.estimatedTokenCostInr === 'number' && Number.isFinite(data.estimatedTokenCostInr)
+          ? Math.max(0, data.estimatedTokenCostInr)
+          : 0;
+
+      const nextPrompt = existingPrompt + addPrompt;
+      const nextCompletion = existingCompletion + addCompletion;
+      const nextTotal = Math.max(existingTotal + addTotal, nextPrompt + nextCompletion > 0 ? existingTotal : 0);
+      const nextDaily = existingDailyUsed + addTotal;
+      const nextCost = Math.max(existingCost, Number((existingCost + addCost).toFixed(5)));
+
+      tx.update(userRef, {
+        totalPromptTokens: nextPrompt,
+        totalCompletionTokens: nextCompletion,
+        totalTokensUsed: nextTotal,
+        dailyTokenDate: todayKey,
+        dailyTokensUsed: nextDaily,
+        estimatedTokenCostInr: nextCost,
+        updatedAt: serverTimestamp(),
+      });
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -2016,14 +2567,31 @@ export async function recordUserTokenUsage(
 // #6 Consume 1 bonus wallet message credit when quota is exceeded
 export async function consumeWalletMessageCredit(
   uid: string,
-  currentProfile: UserProfile
+  _currentProfile?: UserProfile | null
 ): Promise<void> {
+  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) {
+    return;
+  }
   const path = `users/${uid}`;
-  const currentConsumed = currentProfile.walletMessagesConsumed ?? 0;
+  const userRef = doc(db, 'users', uid);
   try {
-    await updateDoc(doc(db, 'users', uid), {
-      walletMessagesConsumed: currentConsumed + 1,
-      updatedAt: serverTimestamp(),
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) return;
+      const data = snap.data() as Record<string, unknown>;
+      const credits =
+        typeof data.walletMessageCredits === 'number' && Number.isFinite(data.walletMessageCredits)
+          ? Math.max(0, data.walletMessageCredits)
+          : 0;
+      const consumed =
+        typeof data.walletMessagesConsumed === 'number' && Number.isFinite(data.walletMessagesConsumed)
+          ? Math.max(0, data.walletMessagesConsumed)
+          : 0;
+      if (consumed >= credits) return;
+      tx.update(userRef, {
+        walletMessagesConsumed: consumed + 1,
+        updatedAt: serverTimestamp(),
+      });
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -2083,15 +2651,17 @@ export async function adminAdjustUserWallet(params: {
 }
 
 export function subscribeWalletTransactionsForAdmin(
-  onData: (txs: WalletTransactionEntry[]) => void
+  onData: (txs: WalletTransactionEntry[]) => void,
+  onError?: (message: string) => void
 ): Unsubscribe {
   const path = 'walletTransactions';
   return onSnapshot(
     collection(db, 'walletTransactions'),
     (snap) => {
-      const items: WalletTransactionEntry[] = snap.docs
+      const docs = Array.isArray(snap?.docs) ? snap.docs : [];
+      const items: WalletTransactionEntry[] = docs
         .map((d) => {
-          const data = d.data();
+          const data = (d.data() || {}) as Record<string, unknown>;
           return {
             id: d.id,
             targetUid: String(data.targetUid || ''),
@@ -2107,7 +2677,13 @@ export function subscribeWalletTransactionsForAdmin(
         .sort((a, b) => b.createdAt - a.createdAt);
       onData(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      onData([]);
+      if (!auth.currentUser) return;
+      const msg = error instanceof Error ? error.message : String(error);
+      console.error(`Firestore admin LIST error (${path}):`, msg);
+      onError?.(`Unable to load Wallet Transactions (${msg}).`);
+    }
   );
 }
 
@@ -2132,11 +2708,16 @@ export function subscribeFeatureKillSwitch(
         codeVault: data.codeVault !== false,
         mediaVault: data.mediaVault !== false,
         autoHisab: data.autoHisab !== false,
+        lastActionReason: data.lastActionReason ? String(data.lastActionReason) : '',
         updatedBy: String(data.updatedBy || DEFAULT_FEATURE_KILL_SWITCH.updatedBy),
         updatedAt: toMillis(data.updatedAt),
       });
     },
-    (error) => handleFirestoreError(error, OperationType.GET, path)
+    (error) => {
+      onData(DEFAULT_FEATURE_KILL_SWITCH);
+      if (!auth.currentUser) return;
+      console.error(`Firestore listener GET error (${path}):`, error instanceof Error ? error.message : String(error));
+    }
   );
 }
 
@@ -2145,18 +2726,22 @@ export async function saveFeatureKillSwitch(
   next: Omit<FeatureKillSwitchConfig, 'updatedBy' | 'updatedAt'>
 ): Promise<void> {
   const path = 'config/featureKillSwitch';
+  const payload: Record<string, unknown> = {
+    liveVoiceMode: Boolean(next.liveVoiceMode),
+    appAutomation58: Boolean(next.appAutomation58),
+    callSecretary: Boolean(next.callSecretary),
+    voiceAlarms: Boolean(next.voiceAlarms),
+    codeVault: Boolean(next.codeVault),
+    mediaVault: Boolean(next.mediaVault),
+    autoHisab: Boolean(next.autoHisab),
+    updatedBy: adminEmail.trim().slice(0, 160),
+    updatedAt: serverTimestamp(),
+  };
+  if (next.lastActionReason && next.lastActionReason.trim()) {
+    payload.lastActionReason = next.lastActionReason.trim().slice(0, 300);
+  }
   try {
-    await setDoc(doc(db, 'config', 'featureKillSwitch'), {
-      liveVoiceMode: Boolean(next.liveVoiceMode),
-      appAutomation58: Boolean(next.appAutomation58),
-      callSecretary: Boolean(next.callSecretary),
-      voiceAlarms: Boolean(next.voiceAlarms),
-      codeVault: Boolean(next.codeVault),
-      mediaVault: Boolean(next.mediaVault),
-      autoHisab: Boolean(next.autoHisab),
-      updatedBy: adminEmail.trim().slice(0, 160),
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(doc(db, 'config', 'featureKillSwitch'), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -2185,7 +2770,11 @@ export function subscribeGlobalKillSwitch(
         updatedAt: toMillis(data.updatedAt),
       });
     },
-    (error) => handleFirestoreError(error, OperationType.GET, path)
+    (error) => {
+      onData(DEFAULT_GLOBAL_KILL_SWITCH);
+      if (!auth.currentUser) return;
+      console.error(`Firestore listener GET error (${path}):`, error instanceof Error ? error.message : String(error));
+    }
   );
 }
 
@@ -2244,11 +2833,18 @@ export function subscribeAiBehaviorSettings(
           lang === 'en-IN' || lang === 'hi-IN' || lang === 'hinglish'
             ? lang
             : 'auto',
+        hindiVoiceEnabled: data.hindiVoiceEnabled !== false,
+        statusAnnouncementsEnabled: data.statusAnnouncementsEnabled !== false,
+        customErrorMessage: data.customErrorMessage ? String(data.customErrorMessage) : '',
         updatedBy: String(data.updatedBy || DEFAULT_AI_BEHAVIOR_SETTINGS.updatedBy),
         updatedAt: toMillis(data.updatedAt),
       });
     },
-    (error) => handleFirestoreError(error, OperationType.GET, path)
+    (error) => {
+      onData(DEFAULT_AI_BEHAVIOR_SETTINGS);
+      if (!auth.currentUser) return;
+      console.error(`Firestore listener GET error (${path}):`, error instanceof Error ? error.message : String(error));
+    }
   );
 }
 
@@ -2257,15 +2853,21 @@ export async function saveAiBehaviorSettings(
   next: Omit<AiBehaviorSettingsConfig, 'updatedBy' | 'updatedAt'>
 ): Promise<void> {
   const path = 'config/aiBehaviorSettings';
+  const payload: Record<string, unknown> = {
+    tonePreset: next.tonePreset,
+    systemPromptOverride: next.systemPromptOverride.trim().slice(0, 2000),
+    responseLength: next.responseLength,
+    enforceLanguage: next.enforceLanguage,
+    hindiVoiceEnabled: next.hindiVoiceEnabled !== false,
+    statusAnnouncementsEnabled: next.statusAnnouncementsEnabled !== false,
+    updatedBy: adminEmail.trim().slice(0, 160),
+    updatedAt: serverTimestamp(),
+  };
+  if (next.customErrorMessage && next.customErrorMessage.trim()) {
+    payload.customErrorMessage = next.customErrorMessage.trim().slice(0, 400);
+  }
   try {
-    await setDoc(doc(db, 'config', 'aiBehaviorSettings'), {
-      tonePreset: next.tonePreset,
-      systemPromptOverride: next.systemPromptOverride.trim().slice(0, 2000),
-      responseLength: next.responseLength,
-      enforceLanguage: next.enforceLanguage,
-      updatedBy: adminEmail.trim().slice(0, 160),
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(doc(db, 'config', 'aiBehaviorSettings'), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -2292,11 +2894,18 @@ export function subscribePopupBanner(
         imageStoragePath: data.imageStoragePath ? String(data.imageStoragePath) : '',
         ctaLabel: data.ctaLabel ? String(data.ctaLabel) : '',
         ctaUrl: data.ctaUrl ? String(data.ctaUrl) : '',
+        audience: normalizeAnnouncementAudience(data.audience),
+        startDate: data.startDate ? String(data.startDate) : '',
+        endDate: data.endDate ? String(data.endDate) : '',
         updatedBy: String(data.updatedBy || DEFAULT_POPUP_BANNER.updatedBy),
         updatedAt: toMillis(data.updatedAt),
       });
     },
-    (error) => handleFirestoreError(error, OperationType.GET, path)
+    (error) => {
+      onData(DEFAULT_POPUP_BANNER);
+      if (!auth.currentUser) return;
+      console.error(`Firestore listener GET error (${path}):`, error instanceof Error ? error.message : String(error));
+    }
   );
 }
 
@@ -2309,6 +2918,7 @@ export async function savePopupBanner(
     active: Boolean(next.active),
     title: next.title.trim().slice(0, 140),
     message: next.message.trim().slice(0, 600),
+    audience: normalizeAnnouncementAudience(next.audience),
     updatedBy: adminEmail.trim().slice(0, 160),
     updatedAt: serverTimestamp(),
   };
@@ -2322,7 +2932,17 @@ export async function savePopupBanner(
     payload.ctaLabel = next.ctaLabel.trim().slice(0, 60);
   }
   if (next.ctaUrl && next.ctaUrl.trim()) {
-    payload.ctaUrl = next.ctaUrl.trim().slice(0, 500);
+    const cleanCtaUrl = next.ctaUrl.trim().slice(0, 500);
+    if (!/^https?:\/\//i.test(cleanCtaUrl)) {
+      throw new Error('CTA link must start with https:// or http://.');
+    }
+    payload.ctaUrl = cleanCtaUrl;
+  }
+  if (next.startDate && next.startDate.trim()) {
+    payload.startDate = next.startDate.trim().slice(0, 20);
+  }
+  if (next.endDate && next.endDate.trim()) {
+    payload.endDate = next.endDate.trim().slice(0, 20);
   }
   try {
     await setDoc(doc(db, 'config', 'popupBanner'), payload);
@@ -2363,6 +2983,8 @@ export async function uploadAdminPopupBannerImage(
 }
 
 // #3 Live User Session & Device Inspector (/userSessions/{uid})
+const localSessionStartedAt = new Map<string, number>();
+
 export async function upsertUserSessionHeartbeat(params: {
   uid: string;
   email?: string;
@@ -2372,9 +2994,15 @@ export async function upsertUserSessionHeartbeat(params: {
   ipAddress: string;
   currentAction: string;
   activePlan: PlanTier;
+  status?: 'active' | 'idle';
 }): Promise<void> {
-  if (!params.uid) return;
+  if (!params.uid || !auth.currentUser || auth.currentUser.uid !== params.uid) return;
   const path = `userSessions/${params.uid}`;
+  let startedAt = localSessionStartedAt.get(params.uid);
+  if (!startedAt) {
+    startedAt = Date.now();
+    localSessionStartedAt.set(params.uid, startedAt);
+  }
   const payload: Record<string, unknown> = {
     uid: params.uid,
     userName: (params.userName || 'User').slice(0, 120),
@@ -2383,6 +3011,8 @@ export async function upsertUserSessionHeartbeat(params: {
     ipAddress: (params.ipAddress || 'Unavailable').slice(0, 64),
     currentAction: (params.currentAction || 'Active in Chat').slice(0, 160),
     activePlan: params.activePlan,
+    startedAt,
+    status: params.status === 'idle' ? 'idle' : 'active',
     lastActiveAt: serverTimestamp(),
   };
   if (params.email) {
@@ -2395,17 +3025,84 @@ export async function upsertUserSessionHeartbeat(params: {
   }
 }
 
+export function subscribeOwnSessionStatus(
+  uid: string,
+  onTerminated: (meta: { terminatedAt: number; terminatedBy: string }) => void
+): Unsubscribe {
+  if (!uid) return () => {};
+  return onSnapshot(
+    doc(db, 'userSessions', uid),
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data();
+      if (data.status === 'terminated') {
+        onTerminated({
+          terminatedAt: Number(data.terminatedAt || 0),
+          terminatedBy: String(data.terminatedBy || 'Admin'),
+        });
+      }
+    },
+    () => {
+      // Ignore transient listener errors
+    }
+  );
+}
+
+export async function adminTerminateUserSession(
+  targetUid: string,
+  actorEmail: string
+): Promise<void> {
+  const path = `userSessions/${targetUid}`;
+  try {
+    const resp = await fetchWithFirebaseAuth('/api/admin/sessions/terminate', {
+      method: 'POST',
+      body: JSON.stringify({
+        adminEmail: actorEmail,
+        targetUid,
+        reason: `Terminated by ${actorEmail}`,
+      }),
+    });
+    const parsed = await safeParseJsonResponse<{ error?: string }>(
+      resp,
+      '/api/admin/sessions/terminate'
+    );
+    if (!parsed.ok) {
+      throw new Error(parsed.errorMessage || `HTTP ${resp.status}`);
+    }
+    const existingSnap = await getDoc(doc(db, 'userSessions', targetUid)).catch(() => null);
+    if (existingSnap?.exists()) {
+      await updateDoc(doc(db, 'userSessions', targetUid), {
+        status: 'terminated',
+        terminatedAt: Date.now(),
+        terminatedBy: actorEmail.trim().slice(0, 160),
+      });
+    }
+  } catch (error) {
+    if (error instanceof Error && !error.message.includes('Firebase')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export function subscribeAllSessionsForAdmin(
-  onData: (sessions: UserSessionEntry[]) => void
+  onData: (sessions: UserSessionEntry[]) => void,
+  onError?: (message: string) => void
 ): Unsubscribe {
   const path = 'userSessions';
   return onSnapshot(
     collection(db, 'userSessions'),
     (snap) => {
-      const items: UserSessionEntry[] = snap.docs
+      const docs = Array.isArray(snap?.docs) ? snap.docs : [];
+      const items: UserSessionEntry[] = docs
         .map((d) => {
-          const data = d.data();
+          const data = (d.data() || {}) as Record<string, unknown>;
           const dev = data.deviceType;
+          const rawStatus = data.status;
+          const status: UserSessionEntry['status'] =
+            rawStatus === 'terminated' || rawStatus === 'idle' || rawStatus === 'active'
+              ? rawStatus
+              : undefined;
           return {
             uid: d.id,
             email: data.email ? String(data.email) : undefined,
@@ -2416,13 +3113,23 @@ export function subscribeAllSessionsForAdmin(
             ipAddress: String(data.ipAddress || '—'),
             currentAction: String(data.currentAction || 'Idle'),
             activePlan: (data.activePlan as PlanTier) || 'free',
+            startedAt: Number(data.startedAt || 0) || undefined,
+            status,
+            terminatedAt: Number(data.terminatedAt || 0) || undefined,
+            terminatedBy: data.terminatedBy ? String(data.terminatedBy) : undefined,
             lastActiveAt: toMillis(data.lastActiveAt),
           } satisfies UserSessionEntry;
         })
         .sort((a, b) => b.lastActiveAt - a.lastActiveAt);
       onData(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      onData([]);
+      if (!auth.currentUser) return;
+      const msg = error instanceof Error ? error.message : String(error);
+      console.error(`Firestore admin LIST error (${path}):`, msg);
+      onError?.(`Unable to load Live Sessions (${msg}).`);
+    }
   );
 }
 
@@ -2458,15 +3165,17 @@ export async function logScamReport(params: {
 }
 
 export function subscribeAllScamReportsForAdmin(
-  onData: (reports: ScamReportEntry[]) => void
+  onData: (reports: ScamReportEntry[]) => void,
+  onError?: (message: string) => void
 ): Unsubscribe {
   const path = 'scamReports';
   return onSnapshot(
     collection(db, 'scamReports'),
     (snap) => {
-      const items: ScamReportEntry[] = snap.docs
+      const docs = Array.isArray(snap?.docs) ? snap.docs : [];
+      const items: ScamReportEntry[] = docs
         .map((d) => {
-          const data = d.data();
+          const data = (d.data() || {}) as Record<string, unknown>;
           return {
             id: d.id,
             uid: String(data.uid || ''),
@@ -2484,7 +3193,13 @@ export function subscribeAllScamReportsForAdmin(
         .sort((a, b) => b.createdAt - a.createdAt);
       onData(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      onData([]);
+      if (!auth.currentUser) return;
+      const msg = error instanceof Error ? error.message : String(error);
+      console.error(`Firestore admin LIST error (${path}):`, msg);
+      onError?.(`Unable to load Scam Shield logs (${msg}).`);
+    }
   );
 }
 
@@ -2498,6 +3213,19 @@ export async function deleteScamReport(reportId: string): Promise<void> {
 }
 
 // #7 Multi-Admin Role & Permission Hierarchy (/adminRoles/{lowercaseEmail})
+function normalizeAdminRoleType(raw: unknown): AdminRoleType | null {
+  if (
+    raw === 'super_admin' ||
+    raw === 'admin' ||
+    raw === 'support_admin' ||
+    raw === 'finance_admin' ||
+    raw === 'readonly_admin'
+  ) {
+    return raw;
+  }
+  return null;
+}
+
 export async function resolveUserAdminRole(
   email?: string | null,
   emailVerified?: boolean
@@ -2512,37 +3240,29 @@ export async function resolveUserAdminRole(
     if (!snap.exists()) return null;
     const data = snap.data();
     if (!data.active) return null;
-    if (
-      data.role === 'super_admin' ||
-      data.role === 'support_admin' ||
-      data.role === 'finance_admin'
-    ) {
-      return data.role;
-    }
-    return null;
+    return normalizeAdminRoleType(data.role);
   } catch {
     return null;
   }
 }
 
 export function subscribeAdminRolesForAdmin(
-  onData: (roles: AdminRoleEntry[]) => void
+  onData: (roles: AdminRoleEntry[]) => void,
+  onError?: (message: string) => void
 ): Unsubscribe {
   const path = 'adminRoles';
   return onSnapshot(
     collection(db, 'adminRoles'),
     (snap) => {
-      const items: AdminRoleEntry[] = snap.docs
+      const docs = Array.isArray(snap?.docs) ? snap.docs : [];
+      const items: AdminRoleEntry[] = docs
         .map((d) => {
-          const data = d.data();
-          const role = data.role;
+          const data = (d.data() || {}) as Record<string, unknown>;
+          const role = normalizeAdminRoleType(data.role) || 'support_admin';
           return {
             id: d.id,
             email: String(data.email || d.id),
-            role:
-              role === 'super_admin' || role === 'finance_admin'
-                ? role
-                : 'support_admin',
+            role,
             label: data.label ? String(data.label) : '',
             active: Boolean(data.active),
             addedBy: String(data.addedBy || ''),
@@ -2553,7 +3273,13 @@ export function subscribeAdminRolesForAdmin(
         .sort((a, b) => b.createdAt - a.createdAt);
       onData(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      onData([]);
+      if (!auth.currentUser) return;
+      const msg = error instanceof Error ? error.message : String(error);
+      console.error(`Firestore admin LIST error (${path}):`, msg);
+      onError?.(`Unable to load Admin Roles (${msg}).`);
+    }
   );
 }
 
@@ -2609,11 +3335,13 @@ export async function deleteAdminRole(emailKey: string): Promise<void> {
   }
 }
 
-// Founder-only Encrypted Gemini Key Vault Backup (adminVault/geminiKeys)
-// Stores AES-256-GCM ciphertext bundle only — NEVER plaintext API keys.
-export async function getEncryptedKeyVaultBackup(): Promise<EncryptedKeyVaultBackup | null> {
+// Founder-only Encrypted Gemini Key Vault Backups (adminVault/geminiKeys & adminVault/clientVault)
+// Stores AES-256-GCM ciphertext bundles only — NEVER plaintext API keys.
+export async function getEncryptedKeyVaultBackup(
+  vaultDocId: 'geminiKeys' | 'clientVault' = 'geminiKeys'
+): Promise<EncryptedKeyVaultBackup | null> {
   try {
-    const snap = await getDoc(doc(db, 'adminVault', 'geminiKeys'));
+    const snap = await getDoc(doc(db, 'adminVault', vaultDocId));
     if (!snap.exists()) return null;
     const data = snap.data();
     const encryptedPayload = String(data.encryptedPayload || '');
@@ -2636,16 +3364,17 @@ export async function saveEncryptedKeyVaultBackup(
     encryptedPayload: string;
     slotCount: number;
     activeSlotId?: string;
-  }
+  },
+  vaultDocId: 'geminiKeys' | 'clientVault' = 'geminiKeys'
 ): Promise<void> {
   const cleanPayload = backup.encryptedPayload.trim();
-  if (cleanPayload.length < 10 || cleanPayload.length > 50000) {
-    throw new Error('Encrypted key vault backup payload is invalid.');
+  if (cleanPayload.length < 10 || cleanPayload.length > 400000) {
+    throw new Error('Encrypted key vault backup payload exceeds supported size.');
   }
-  const path = 'adminVault/geminiKeys';
+  const path = `adminVault/${vaultDocId}`;
   const payload: Record<string, unknown> = {
     encryptedPayload: cleanPayload,
-    slotCount: Math.max(0, Math.min(200, Math.round(Number(backup.slotCount) || 0))),
+    slotCount: Math.max(0, Math.min(500, Math.round(Number(backup.slotCount) || 0))),
     updatedBy: adminEmail.trim().slice(0, 160),
     updatedAt: serverTimestamp(),
   };
@@ -2653,10 +3382,26 @@ export async function saveEncryptedKeyVaultBackup(
     payload.activeSlotId = backup.activeSlotId.trim().slice(0, 120);
   }
   try {
-    await setDoc(doc(db, 'adminVault', 'geminiKeys'), payload);
+    await setDoc(doc(db, 'adminVault', vaultDocId), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
+
+export async function getEncryptedClientKeyVaultBackup(): Promise<EncryptedKeyVaultBackup | null> {
+  return getEncryptedKeyVaultBackup('clientVault');
+}
+
+export async function saveEncryptedClientKeyVaultBackup(
+  adminEmail: string,
+  backup: {
+    encryptedPayload: string;
+    slotCount: number;
+    activeSlotId?: string;
+  }
+): Promise<void> {
+  return saveEncryptedKeyVaultBackup(adminEmail, backup, 'clientVault');
+}
+
 
 

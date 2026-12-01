@@ -1,4 +1,4 @@
-import { ALL_TARGET_APPS, type AppCategory, type TargetApp } from '../types';
+import { ALL_TARGET_APPS, type AppCategory, type TargetApp } from '../types.ts';
 
 export interface AppRegistryEntry {
   name: TargetApp;

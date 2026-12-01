@@ -87,6 +87,8 @@ export interface AgentSettings {
   enabledApps: Record<string, boolean>;
 }
 
+export type SubscriptionStatus = 'free' | 'active' | 'expired' | 'cancelled';
+
 export interface UserProfile {
   uid: string;
   name: string;
@@ -95,6 +97,16 @@ export interface UserProfile {
   authProvider: 'google' | 'phone' | 'email';
   activePlan: PlanTier;
   activeModel: string;
+  subscriptionStatus?: SubscriptionStatus;
+  subscriptionStartedAt?: number;
+  subscriptionExpiresAt?: number;
+  billingCycleStart?: number;
+  billingCycleEnd?: number;
+  lastSubscriptionPlan?: PlanTier;
+  dailyUsageDate?: string;
+  dailyMessagesUsed?: number;
+  monthlyUsageKey?: string;
+  monthlyMessagesUsed?: number;
   voiceLanguage: 'en-IN' | 'hi-IN' | 'hinglish';
   preferredVoice?: string;
   securityShieldAlwaysOn: boolean;
@@ -330,7 +342,7 @@ export interface PricingSettingsConfig {
   updatedAt: number;
 }
 
-export type QuotaLimitScope = 'daily' | 'hourly' | 'session';
+export type QuotaLimitScope = 'daily' | 'monthly' | 'hourly' | 'session';
 
 export interface QuotaSettingsConfig {
   enforced: boolean;
@@ -338,8 +350,58 @@ export interface QuotaSettingsConfig {
   freeLimit: number;
   proLimit: number;
   ultraLimit: number;
+  freeDailyLimit?: number;
+  freeMonthlyLimit?: number;
+  proMonthlyLimit?: number;
+  ultraMonthlyLimit?: number;
   updatedBy: string;
   updatedAt: number;
+}
+
+export type SubscriptionHistoryAction =
+  | 'activated'
+  | 'renewed'
+  | 'upgraded'
+  | 'downgraded'
+  | 'expired_to_free'
+  | 'payment_submitted'
+  | 'payment_rejected';
+
+export interface SubscriptionHistoryEntry {
+  id: string;
+  uid: string;
+  plan: PlanTier;
+  previousPlan?: PlanTier;
+  action: SubscriptionHistoryAction;
+  amountInr: number;
+  paymentRef?: string;
+  utrNumber?: string;
+  note?: string;
+  actorEmail?: string;
+  expiresAt?: number;
+  createdAt: number;
+}
+
+export interface SubscriptionUsageSnapshot {
+  activePlan: PlanTier;
+  planName: string;
+  monthlyPriceInr: number;
+  subscriptionStatus: SubscriptionStatus;
+  subscriptionStartedAt: number | null;
+  subscriptionExpiresAt: number | null;
+  billingCycleStart: number | null;
+  billingCycleEnd: number | null;
+  expiredRevertedFrom?: PlanTier | null;
+  quotaEnforced: boolean;
+  dailyLimit: number | null;
+  dailyUsed: number;
+  dailyRemaining: number | null;
+  monthlyLimit: number;
+  monthlyUsed: number;
+  monthlyRemaining: number;
+  walletCreditsRemaining: number;
+  dailyResetAt: string;
+  monthlyResetAt: string;
 }
 
 export interface AppMasterSwitchesConfig {
@@ -348,11 +410,16 @@ export interface AppMasterSwitchesConfig {
   updatedAt: number;
 }
 
+export type AnnouncementAudience = 'all' | 'free' | 'paid' | 'pro' | 'ultra';
+
 export interface BroadcastAlertConfig {
   active: boolean;
   title: string;
   message: string;
   severity: 'info' | 'warning' | 'promo';
+  audience?: AnnouncementAudience;
+  startDate?: string;
+  endDate?: string;
   updatedBy: string;
   updatedAt: number;
 }
@@ -363,6 +430,7 @@ export interface PromoCodeEntry {
   applicablePlans: 'all' | 'pro' | 'ultra';
   validUntil: string;
   active: boolean;
+  maxRedemptions?: number;
   createdBy: string;
   createdAt: number;
   updatedAt: number;
@@ -383,7 +451,9 @@ export type AuditLogCategory =
   | 'keys'
   | 'popup'
   | 'export'
-  | 'security';
+  | 'security'
+  | 'sessions'
+  | 'health';
 
 export interface AdminAuditLogEntry {
   id: string;
@@ -403,6 +473,7 @@ export interface FeatureKillSwitchConfig {
   codeVault: boolean;
   mediaVault: boolean;
   autoHisab: boolean;
+  lastActionReason?: string;
   updatedBy: string;
   updatedAt: number;
 }
@@ -427,6 +498,9 @@ export interface AiBehaviorSettingsConfig {
   systemPromptOverride: string;
   responseLength: 'concise' | 'balanced' | 'detailed';
   enforceLanguage: 'auto' | 'en-IN' | 'hi-IN' | 'hinglish';
+  hindiVoiceEnabled?: boolean;
+  statusAnnouncementsEnabled?: boolean;
+  customErrorMessage?: string;
   updatedBy: string;
   updatedAt: number;
 }
@@ -439,6 +513,9 @@ export interface PopupBannerConfig {
   imageStoragePath?: string;
   ctaLabel?: string;
   ctaUrl?: string;
+  audience?: AnnouncementAudience;
+  startDate?: string;
+  endDate?: string;
   updatedBy: string;
   updatedAt: number;
 }
@@ -452,6 +529,10 @@ export interface UserSessionEntry {
   ipAddress: string;
   currentAction: string;
   activePlan: PlanTier;
+  startedAt?: number;
+  status?: 'active' | 'idle' | 'terminated';
+  terminatedAt?: number;
+  terminatedBy?: string;
   lastActiveAt: number;
 }
 
@@ -479,7 +560,12 @@ export interface WalletTransactionEntry {
   createdAt: number;
 }
 
-export type AdminRoleType = 'super_admin' | 'support_admin' | 'finance_admin';
+export type AdminRoleType =
+  | 'super_admin'
+  | 'admin'
+  | 'support_admin'
+  | 'finance_admin'
+  | 'readonly_admin';
 
 export interface AdminRoleEntry {
   id: string;
@@ -490,6 +576,70 @@ export interface AdminRoleEntry {
   addedBy: string;
   createdAt: number;
   updatedAt: number;
+}
+
+export type HealthServiceStatus =
+  | 'operational'
+  | 'degraded'
+  | 'disconnected'
+  | 'not_configured'
+  | 'unknown';
+
+export interface SystemHealthCheckItem {
+  id: string;
+  label: string;
+  category?: string;
+  status: HealthServiceStatus;
+  detail: string;
+  latencyMs?: number;
+  checkedAt: number;
+}
+
+export interface RecentServerErrorEntry {
+  id: string;
+  timestamp: number;
+  route: string;
+  statusCode: number;
+  message: string;
+}
+
+export interface SecurityTelemetryEvent {
+  id: string;
+  timestamp: number;
+  kind: string;
+  detail: string;
+  actorOrUid?: string;
+}
+
+export interface SystemHealthReport {
+  ok?: boolean;
+  checkedAt: number;
+  overallStatus: HealthServiceStatus;
+  serverUptimeSec?: number;
+  memoryRssMb?: number;
+  services: SystemHealthCheckItem[];
+  keyVaultSummary: {
+    totalSlots: number;
+    healthy: number;
+    cooldown: number;
+    exhausted: number;
+    totalRequests: number;
+    totalErrors: number;
+    slots?: ServerKeySlotSummary[];
+  };
+  recentErrors: RecentServerErrorEntry[];
+  telemetry: {
+    totalGeminiRequests?: number;
+    totalGeminiErrors?: number;
+    healthyKeySlots?: number;
+    totalKeySlots?: number;
+    trackedUsersCount?: number;
+    failedAdminAuthCount: number;
+    quotaBlockedCount: number;
+    rejectedPaymentCount?: number;
+    suspiciousAttemptsCount: number;
+    recentEvents?: SecurityTelemetryEvent[];
+  };
 }
 
 export interface ServerKeySlotSummary {
@@ -516,6 +666,8 @@ export interface KeyVaultPersistenceInfo {
   diskVaultExists: boolean;
   cloudBackupSynced?: boolean;
   lastBackupAt?: number;
+  offlineMode?: boolean;
+  pendingOfflineCount?: number;
 }
 
 export interface EncryptedKeyVaultBackup {
@@ -538,6 +690,12 @@ export interface QuotaExceededError {
   error: string;
   limit: number;
   used: number;
+  remaining?: number;
+  dailyUsed?: number;
+  dailyLimit?: number | null;
+  monthlyUsed?: number;
+  monthlyLimit?: number;
+  resetAt?: string;
   scope: QuotaLimitScope;
   activePlan: PlanTier;
 }

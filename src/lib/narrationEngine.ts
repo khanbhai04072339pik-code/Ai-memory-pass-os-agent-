@@ -1,5 +1,5 @@
 // Real-time Action Narration & Human-in-the-Loop Voice Prompt Engine
-import { fetchWithFirebaseAuth } from './apiClient';
+import { fetchWithFirebaseAuth, safeParseJsonResponse } from './apiClient';
 import { cleanTextForSpeech } from './voiceRegistry';
 
 let activeFallbackAudio: HTMLAudioElement | null = null;
@@ -14,8 +14,12 @@ async function playBrowserCloudTtsFallback(text: string): Promise<void> {
       }),
     });
     if (!res.ok) return;
-    const data = await res.json();
-    if (!data?.audioBase64) return;
+    const parsed = await safeParseJsonResponse<{
+      audioBase64?: string;
+      mimeType?: string;
+    }>(res, '/api/tts');
+    if (!parsed.ok || !parsed.data?.audioBase64) return;
+    const data = parsed.data;
     if (activeFallbackAudio) {
       activeFallbackAudio.pause();
       activeFallbackAudio = null;

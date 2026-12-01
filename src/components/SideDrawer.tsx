@@ -25,6 +25,7 @@ import {
 import { PLAN_CATALOG } from '../lib/plans';
 import type { ThemeMode } from '../lib/theme';
 import { PWAInstallButton } from './PWAInstallButton';
+import { RobotMascot } from './RobotMascot';
 import type {
   ActiveDrawerSheet,
   ChatSession,
@@ -44,6 +45,7 @@ interface SideDrawerProps {
   totalAppCount?: number;
   featureKillSwitch?: FeatureKillSwitchConfig;
   walletCreditsRemaining?: number;
+  quotaRemainingLabel?: string;
   onSetTheme: (mode: ThemeMode) => void;
   onNewChat: () => void;
   onSelectChat: (id: string) => void;
@@ -52,6 +54,7 @@ interface SideDrawerProps {
   canSaveCurrentChat?: boolean;
   onSaveCurrentChat?: () => Promise<void>;
   onOpenSheet: (sheet: ActiveDrawerSheet) => void;
+  onOpenSearchChats?: () => void;
   onSwitchAccount?: () => void;
   onSignOut: () => void;
 }
@@ -109,6 +112,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
   totalAppCount = 58,
   featureKillSwitch,
   walletCreditsRemaining = 0,
+  quotaRemainingLabel,
   onSetTheme,
   onNewChat,
   onSelectChat,
@@ -117,6 +121,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
   canSaveCurrentChat = false,
   onSaveCurrentChat,
   onOpenSheet,
+  onOpenSearchChats,
   onSwitchAccount,
   onSignOut,
 }) => {
@@ -156,11 +161,13 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
     };
   }, [profileMenuOpen]);
 
+  const safeChats = Array.isArray(chats) ? chats : [];
+
   const filteredChats = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return chats;
-    return chats.filter((c) => c.title.toLowerCase().includes(q));
-  }, [chats, searchQuery]);
+    if (!q) return safeChats;
+    return safeChats.filter((c) => (c?.title || '').toLowerCase().includes(q));
+  }, [safeChats, searchQuery]);
 
   const groupedChats = useMemo(
     () => groupChatsChronologically(filteredChats),
@@ -168,14 +175,14 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
   );
 
   const initials =
-    user.name
+    (user?.name || 'User')
       .split(/[\s._-]+/)
       .filter(Boolean)
       .slice(0, 2)
       .map((s) => s[0]?.toUpperCase() ?? '')
       .join('') || 'U';
 
-  const planSpec = PLAN_CATALOG[user.activePlan];
+  const planSpec = PLAN_CATALOG[user?.activePlan || 'free'] || PLAN_CATALOG.free;
 
   const closeOnMobileOnly = () => {
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
@@ -195,29 +202,36 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
     const targetId = editingChatId;
     setEditingChatId(null);
     if (trimmed && onRenameChat) {
-      await onRenameChat(targetId, trimmed);
+      try {
+        await onRenameChat(targetId, trimmed);
+      } catch {
+        // Rename failure handled non-fatally
+      }
     }
   };
 
   const renderSidebarBody = (isMobileDrawer: boolean) => (
-    <div className="flex flex-col h-full w-full bg-[#f9f9f9] dark:bg-[#171717] text-[#0d0d0d] dark:text-[#ececec] border-r border-black/[0.06] dark:border-white/[0.06] select-none">
-      {/* Top Action Strip: New Chat + Search */}
-      <div className="p-2.5 space-y-1 shrink-0">
-        {isMobileDrawer && (
-          <div className="flex items-center justify-between px-1 pb-1">
-            <span className="font-display text-sm font-semibold text-[#0d0d0d] dark:text-[#ececec]">
+    <div className="flex flex-col h-full w-full bg-[#eef3fb] dark:bg-[#080d1e] text-slate-900 dark:text-slate-100 border-r border-slate-200/80 dark:border-blue-400/15 select-none">
+      {/* Top Action Strip: Brand + New Chat + Search */}
+      <div className="p-2.5 space-y-1.5 shrink-0 border-b border-slate-200/70 dark:border-blue-400/10">
+        <div className="flex items-center justify-between px-1.5 py-1">
+          <div className="flex items-center gap-2 min-w-0">
+            <RobotMascot variant="avatar" className="w-7 h-7 shrink-0" />
+            <span className="font-display text-sm font-semibold text-slate-900 dark:text-white truncate">
               AI Memory Pass
             </span>
+          </div>
+          {isMobileDrawer && (
             <button
               type="button"
               onClick={onClose}
               aria-label="Close sidebar"
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-[#5d5d5d] dark:text-[#9b9b9b] hover:text-[#0d0d0d] dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
-          </div>
-        )}
+          )}
+        </div>
 
         <button
           type="button"
@@ -225,49 +239,65 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
             onNewChat();
             if (isMobileDrawer) onClose();
           }}
-          className="w-full min-h-[42px] px-3 py-2 rounded-xl text-sm font-medium text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-[#212121] flex items-center gap-2.5 transition-colors cursor-pointer"
+          className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-gradient-to-r from-blue-600/12 to-cyan-500/12 dark:from-blue-600/20 dark:to-cyan-500/15 border border-blue-500/20 dark:border-cyan-400/25 text-sm font-medium text-slate-900 dark:text-white hover:border-cyan-400/50 flex items-center gap-2.5 transition-all cursor-pointer"
         >
-          <SquarePen className="w-4 h-4 text-[#5d5d5d] dark:text-[#b4b4b4] shrink-0" />
+          <SquarePen className="w-4 h-4 text-blue-600 dark:text-cyan-400 shrink-0" />
           <span className="truncate">New chat</span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            setSearchOpen((prev) => {
-              const next = !prev;
-              if (!next) setSearchQuery('');
-              return next;
-            });
-          }}
-          className={`w-full min-h-[42px] px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 transition-colors cursor-pointer ${
-            searchOpen
-              ? 'bg-black/[0.06] dark:bg-[#212121] text-[#0d0d0d] dark:text-white'
-              : 'text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-[#212121]'
-          }`}
-        >
-          <Search className="w-4 h-4 text-[#5d5d5d] dark:text-[#b4b4b4] shrink-0" />
-          <span className="truncate">Search chats</span>
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              setSearchOpen((prev) => {
+                const next = !prev;
+                if (!next) setSearchQuery('');
+                return next;
+              });
+            }}
+            className={`flex-1 min-h-[40px] px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 transition-colors cursor-pointer ${
+              searchOpen
+                ? 'bg-slate-900/[0.06] dark:bg-white/[0.08] text-slate-900 dark:text-white'
+                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.06]'
+            }`}
+          >
+            <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+            <span className="truncate">Search chats</span>
+          </button>
+
+          {onOpenSearchChats && (
+            <button
+              type="button"
+              onClick={() => {
+                if (isMobileDrawer) onClose();
+                onOpenSearchChats();
+              }}
+              title="Open full Search Chats workspace"
+              className="min-h-[40px] px-2.5 rounded-xl text-[11px] font-medium text-blue-600 dark:text-cyan-400 hover:bg-blue-500/10 cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              All
+            </button>
+          )}
+        </div>
 
         {searchOpen && (
-          <div className="pt-1 px-0.5">
-            <div className="flex items-center gap-2 rounded-xl bg-white dark:bg-[#212121] border border-black/[0.08] dark:border-white/[0.1] px-2.5 py-1.5">
-              <Search className="w-3.5 h-3.5 text-[#6e6e80] dark:text-[#9b9b9b] shrink-0" />
+          <div className="pt-0.5 px-0.5">
+            <div className="flex items-center gap-2 rounded-xl bg-white dark:bg-[#0d152e] border border-slate-200 dark:border-blue-400/20 px-2.5 py-1.5">
+              <Search className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
               <input
                 ref={searchInputRef}
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search saved chats…"
-                className="w-full bg-transparent text-xs text-[#0d0d0d] dark:text-[#ececec] placeholder-[#6e6e80] dark:placeholder-[#8e8ea0] focus:outline-none"
+                className="w-full bg-transparent text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none"
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
                   aria-label="Clear search"
-                  className="text-[#6e6e80] dark:text-[#9b9b9b] hover:text-[#0d0d0d] dark:hover:text-white cursor-pointer"
+                  className="text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -283,7 +313,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
               void onSaveCurrentChat();
               if (isMobileDrawer) onClose();
             }}
-            className="w-full min-h-[40px] px-3 py-2 rounded-xl text-xs font-medium text-amber-700 dark:text-amber-300 bg-amber-500/[0.08] hover:bg-amber-500/[0.14] flex items-center gap-2.5 transition-colors cursor-pointer"
+            className="w-full min-h-[40px] px-3 py-2 rounded-xl text-xs font-medium text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-400/25 hover:bg-amber-500/15 flex items-center gap-2.5 transition-colors cursor-pointer"
           >
             <Bookmark className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">Save current chat</span>
@@ -352,8 +382,8 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
                     key={chat.id}
                     className={`group flex items-center gap-0.5 rounded-xl transition-colors ${
                       isActive
-                        ? 'bg-black/[0.07] dark:bg-[#2a2a2a] text-[#0d0d0d] dark:text-white'
-                        : 'text-[#374151] dark:text-[#d1d5db] hover:bg-black/[0.04] dark:hover:bg-[#212121]'
+                        ? 'bg-blue-500/12 dark:bg-cyan-500/15 border border-blue-500/20 dark:border-cyan-400/25 text-slate-950 dark:text-white'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-900/[0.04] dark:hover:bg-white/[0.05]'
                     }`}
                   >
                     <button
@@ -378,7 +408,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
                           }}
                           aria-label={`Rename ${chat.title}`}
                           title="Rename"
-                          className="min-h-[34px] min-w-[32px] flex items-center justify-center rounded-lg text-[#6e6e80] dark:text-[#9b9b9b] hover:text-[#0d0d0d] dark:hover:text-white cursor-pointer"
+                          className="min-h-[34px] min-w-[32px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                         >
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
@@ -391,7 +421,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
                         }}
                         aria-label={`Delete ${chat.title}`}
                         title="Delete"
-                        className="min-h-[34px] min-w-[32px] flex items-center justify-center rounded-lg text-[#6e6e80] dark:text-[#9b9b9b] hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
+                        className="min-h-[34px] min-w-[32px] flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-500 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -407,7 +437,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
       {/* Bottom User Profile & Workspace Modules Drawer/Menu */}
       <div
         ref={profileMenuRef}
-        className="relative p-2 border-t border-black/[0.06] dark:border-white/[0.06] shrink-0"
+        className="relative p-2 border-t border-slate-200/80 dark:border-blue-400/15 shrink-0"
       >
         <AnimatePresence>
           {profileMenuOpen && (
@@ -416,7 +446,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 8 }}
               transition={{ duration: 0.15 }}
-              className="absolute left-2 right-2 bottom-full mb-2 rounded-2xl bg-white dark:bg-[#2f2f2f] border border-black/[0.08] dark:border-white/[0.1] shadow-2xl p-1.5 z-50 max-h-[70dvh] overflow-y-auto"
+              className="absolute left-2 right-2 bottom-full mb-2 rounded-2xl cosmic-card cosmic-card-glow p-1.5 z-50 max-h-[70dvh] overflow-y-auto"
             >
               <div className="px-2.5 py-2 border-b border-black/[0.06] dark:border-white/[0.08] mb-1">
                 <p className="text-xs font-medium text-[#0d0d0d] dark:text-[#ececec] truncate">
@@ -521,10 +551,10 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
                     <Crown className="w-4 h-4 text-amber-500 shrink-0" />
-                    <span className="truncate">Upgrade Plan</span>
+                    <span className="truncate">Subscription &amp; Quota</span>
                   </span>
-                  <span className="text-[11px] text-[#6e6e80] dark:text-[#9b9b9b]">
-                    {planSpec.name}
+                  <span className="text-[11px] font-mono text-[#6e6e80] dark:text-[#9b9b9b] shrink-0">
+                    {quotaRemainingLabel ? `${planSpec.name} · ${quotaRemainingLabel}` : planSpec.name}
                   </span>
                 </button>
               </div>
@@ -587,23 +617,23 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
           type="button"
           onClick={() => setProfileMenuOpen((v) => !v)}
           aria-expanded={profileMenuOpen}
-          className="w-full min-h-[48px] px-2.5 py-2 rounded-xl hover:bg-black/[0.05] dark:hover:bg-[#212121] flex items-center justify-between gap-2.5 transition-colors cursor-pointer"
+          className="w-full min-h-[48px] px-2.5 py-2 rounded-xl hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.06] flex items-center justify-between gap-2.5 transition-colors cursor-pointer"
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-full bg-black/[0.08] dark:bg-[#2f2f2f] flex items-center justify-center text-xs font-semibold text-[#0d0d0d] dark:text-white shrink-0">
+            <div className="w-8 h-8 rounded-full bg-gradient-to-br from-blue-600 to-cyan-500 flex items-center justify-center text-xs font-semibold text-white shrink-0">
               {initials}
             </div>
             <div className="min-w-0 text-left">
-              <p className="text-[13.5px] font-medium text-[#0d0d0d] dark:text-[#ececec] truncate leading-tight">
+              <p className="text-[13.5px] font-medium text-slate-900 dark:text-white truncate leading-tight">
                 {user.name}
               </p>
-              <p className="text-[11px] text-[#6e6e80] dark:text-[#9b9b9b] truncate leading-tight">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate leading-tight">
                 {user.email || user.phone || `${planSpec.name} · Tools & Vaults`}
               </p>
             </div>
           </div>
           <ChevronUp
-            className={`w-4 h-4 text-[#6e6e80] dark:text-[#9b9b9b] shrink-0 transition-transform ${
+            className={`w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0 transition-transform ${
               profileMenuOpen ? 'rotate-180' : ''
             }`}
           />

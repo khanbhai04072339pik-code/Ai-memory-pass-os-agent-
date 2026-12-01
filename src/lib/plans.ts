@@ -1,12 +1,14 @@
-import { buildDefaultEnabledApps } from './appRegistry';
-import { DEFAULT_VOICE_ID } from './voiceRegistry';
-import type { AgentSettings, PlanTier } from '../types';
+import { buildDefaultEnabledApps } from './appRegistry.ts';
+import { DEFAULT_VOICE_ID } from './voiceRegistry.ts';
+import type { AgentSettings, PlanTier } from '../types.ts';
 
 export interface PlanDefinition {
   id: PlanTier;
   name: string;
   priceInr: number;
   priceLabel: string;
+  billingCycleLabel: string;
+  monthlyMessageQuota: number | null;
   modelId: string;
   modelDisplayName: string;
   subtitle: string;
@@ -14,51 +16,84 @@ export interface PlanDefinition {
   features: string[];
 }
 
+export const PERMANENT_PLAN_PRICES_INR = {
+  free: 0,
+  pro: 399,
+  ultra: 599,
+} as const;
+
+export const PERMANENT_PAID_MONTHLY_QUOTAS = {
+  pro: 100,
+  ultra: 250,
+} as const;
+
+export const SUBSCRIPTION_BILLING_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
+
 export const PLAN_CATALOG: Record<PlanTier, PlanDefinition> = {
   free: {
     id: 'free',
-    name: 'Free Tier',
+    name: 'Free Plan',
     priceInr: 0,
     priceLabel: '₹0',
+    billingCycleLabel: 'Always free · No expiry',
+    monthlyMessageQuota: null,
     modelId: 'gemini-3.1-flash-lite',
     modelDisplayName: 'Gemini Flash Lite',
-    subtitle: 'Clean cloud memory & starter commands',
+    subtitle: 'Permanently free starter AI memory, notes & voice commands',
     features: [
-      'Real-time Firestore sync across devices',
-      'Gemini Flash Lite multi-lingual reasoning',
-      'Auto-Hisab ledger & Personal Notes',
-      'Human-in-the-Loop Security Shield',
+      'Fixed daily & monthly AI message quota',
+      'Basic Personal Memory',
+      'Basic Notes and Daily Records',
+      'Basic Alarm and Reminders',
+      'Limited Voice Commands',
+      'Limited App Automation',
+      'Basic Task History',
     ],
   },
   pro: {
     id: 'pro',
     name: 'Pro Plan',
-    priceInr: 299,
-    priceLabel: '₹299',
+    priceInr: 399,
+    priceLabel: '₹399',
+    billingCycleLabel: '/month · 100 AI messages',
+    monthlyMessageQuota: 100,
     modelId: 'gemini-4-hydrogen',
     modelDisplayName: 'Gemini 4 Flash',
-    subtitle: 'Fast autonomous actions & Firebase Storage vaults',
+    subtitle: '100 AI messages/month with expanded automation & Hindi voice status',
     features: [
-      'Gemini 4 Flash model routing with tool calling',
-      'Android OS Bridge & deep-link automation',
-      'Firebase Storage Code & Media Vault uploads',
-      'Multi-lingual Hindi, English & Hinglish Voice',
+      '100 AI messages per month',
+      'Extended Personal Memory',
+      'More Voice Commands',
+      'Expanded App Automation',
+      'Live Hindi Voice Status',
+      'Daily Expense and Transaction Records',
+      'More Reminders and Alarms',
+      'Extended Task History',
+      'Priority Support',
     ],
   },
   ultra: {
     id: 'ultra',
     name: 'Ultra Pro Plan',
-    priceInr: 399,
-    priceLabel: '₹399',
+    priceInr: 599,
+    priceLabel: '₹599',
+    billingCycleLabel: '/month · 250 AI messages',
+    monthlyMessageQuota: 250,
     modelId: 'gemini-4-hydrogen-xhigh',
     modelDisplayName: 'Gemini 4 Pro Reasoning',
-    subtitle: 'Maximum reasoning depth & full OS agent priority',
+    subtitle: '250 AI messages/month with priority processing & full agent capacity',
     highlighted: true,
     features: [
-      'Deep reasoning Gemini 4 Pro routing (XHIGH thinking)',
-      'Universal 58-app Accessibility Service & Intent hub',
-      'Unlimited Auto-Hisab, Code Vault & Media Storage sync',
-      'Priority Security Shield & Pre-Payment Checkout Guard',
+      '250 AI messages per month',
+      'All Pro features included',
+      'Advanced Personal Memory',
+      'Higher Automation Capacity',
+      'More Voice Interactions',
+      'Advanced Daily Records and Reports',
+      'Extended Task History',
+      'Priority Processing',
+      'Advanced Agent Features',
+      'Priority Support',
     ],
   },
 };
