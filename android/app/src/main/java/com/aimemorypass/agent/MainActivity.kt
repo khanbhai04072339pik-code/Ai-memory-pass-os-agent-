@@ -1,6 +1,7 @@
 package com.aimemorypass.agent
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.core.app.ActivityCompat
@@ -15,12 +16,21 @@ class MainActivity : BridgeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         attachOSBridge()
+        handleAuthCallbackIntent(intent)
         ensureAudioPermission()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        attachOSBridge()
+        handleAuthCallbackIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
         attachOSBridge()
+        handleAuthCallbackIntent(intent)
     }
 
     fun ensureAudioPermission(): Boolean {
@@ -36,6 +46,14 @@ class MainActivity : BridgeActivity() {
             )
         }
         return granted
+    }
+
+    private fun handleAuthCallbackIntent(incomingIntent: Intent?) {
+        val data = incomingIntent?.data ?: return
+        if (data.scheme == "com.aimemorypass.agent" && data.host == "auth-callback") {
+            AndroidOSBridge.dispatchApkAuthCallback(data)
+            incomingIntent.data = null
+        }
     }
 
     private fun attachOSBridge() {

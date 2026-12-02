@@ -30,8 +30,33 @@ class AndroidOSBridge(private val context: Context) {
         @Volatile
         private var webViewRef: WeakReference<WebView>? = null
 
+        @Volatile
+        private var pendingApkAuthResultJson: String? = null
+
         fun attachWebView(webView: WebView) {
             webViewRef = WeakReference(webView)
+        }
+
+        fun dispatchApkAuthCallback(uri: Uri?) {
+            if (uri == null) return
+            if (uri.scheme != "com.aimemorypass.agent" || uri.host != "auth-callback") return
+            val paramSource = uri.encodedFragment?.takeIf { it.isNotBlank() } ?: uri.encodedQuery ?: ""
+            val parsed = Uri.parse("https://callback.local/?$paramSource")
+            val json = JSONObject().apply {
+                put("idToken", parsed.getQueryParameter("idToken") ?: "")
+                put("accessToken", parsed.getQueryParameter("accessToken") ?: "")
+                put("nonce", parsed.getQueryParameter("nonce") ?: "")
+                put("error", parsed.getQueryParameter("error") ?: "")
+            }.toString()
+            pendingApkAuthResultJson = json
+            val wv = webViewRef?.get() ?: return
+            val escaped = JSONObject.quote(json)
+            wv.post {
+                wv.evaluateJavascript(
+                    "if (window.__onMemoryPassApkAuthCallback) { window.AndroidOSBridge && window.AndroidOSBridge.consumePendingApkAuthResult && window.AndroidOSBridge.consumePendingApkAuthResult(); window.__onMemoryPassApkAuthCallback(JSON.parse($escaped)); }",
+                    null
+                )
+            }
         }
 
         fun emitEventToWeb(actionId: String, stage: String, message: String, output: String?) {
@@ -257,6 +282,52 @@ class AndroidOSBridge(private val context: Context) {
     fun copyToClipboard(text: String) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         clipboard?.setPrimaryClip(ClipData.newPlainText("AIMemoryPass", text))
+    }
+
+    @JavascriptInterface
+    fun consumePendingApkAuthResult(): String {
+        val current = pendingApkAuthResultJson
+        pendingApkAuthResultJson = null
+        return current ?: ""
+    }
+
+    @JavascriptInterface
+    fun openExternalAuthUrl(url: String): String {
+        return try {
+            val clean = url.trim()
+            val parsed = Uri.parse(clean)
+            if (parsed.scheme?.lowercase() != "https" || parsed.host.isNullOrBlank()) {
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("error", "Auth URL must be a valid HTTPS link.")
+                }.toString()
+            }
+            val pm = context.packageManager
+            val chromeIntent = Intent(Intent.ACTION_VIEW, parsed).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                setPackage("com.android.chrome")
+            }
+            if (chromeIntent.resolveActivity(pm) != null) {
+                context.startActivity(chromeIntent)
+                return JSONObject().apply { put("ok", true) }.toString()
+            }
+            val defaultIntent = Intent(Intent.ACTION_VIEW, parsed).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (defaultIntent.resolveActivity(pm) != null) {
+                context.startActivity(defaultIntent)
+                return JSONObject().apply { put("ok", true) }.toString()
+            }
+            JSONObject().apply {
+                put("ok", false)
+                put("error", "No browser app found to open Google Sign-In.")
+            }.toString()
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("ok", false)
+                put("error", e.message ?: "Unable to open external browser.")
+            }.toString()
+        }
     }
 
     @JavascriptInterface

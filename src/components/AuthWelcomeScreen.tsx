@@ -16,14 +16,19 @@ import {
 } from 'lucide-react';
 import {
   RecaptchaVerifier,
-  getRedirectResult,
   signInWithPhoneNumber,
   signInWithPopup,
-  signInWithRedirect,
   type ConfirmationResult,
 } from 'firebase/auth';
 import { auth, googleProvider } from '../lib/firebase';
-import { Capacitor } from '@capacitor/core';
+import {
+  clearPendingApkNonce,
+  completeApkGoogleCallback,
+  consumePendingNativeApkAuthPayload,
+  isCapacitorNativeApk,
+  launchApkGoogleBrowserSignIn,
+  type ApkAuthCallbackPayload,
+} from '../lib/apkAuthBridge';
 import type { ThemeMode } from '../lib/theme';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -51,7 +56,10 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
   const [confirmationResult, setConfirmationResult] =
     useState<ConfirmationResult | null>(null);
 
+  const [awaitingApkBrowserAuth, setAwaitingApkBrowserAuth] = useState(false);
+
   const { isInAppWebView } = usePWAInstall();
+  const isNativeApk = isCapacitorNativeApk();
   const recaptchaContainerRef = useRef<HTMLDivElement>(null);
   const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
   const isEmbeddedIframe =
@@ -63,18 +71,69 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
 
   useEffect(() => {
     let active = true;
-    getRedirectResult(auth)
-      .then((res) => {
+
+    const processApkCallback = async (payload: ApkAuthCallbackPayload) => {
+      if (!active) return;
+      setError('');
+      setIsLoading(true);
+      try {
+        const res = await completeApkGoogleCallback(payload);
         if (!active) return;
-        if (res?.user) {
+        if (!res.ok) {
+          console.error('[AuthWelcomeScreen] APK Google callback rejected:', {
+            error: res.error,
+          });
+          setError(res.error || 'Google Sign-In inside Chrome did not complete.');
+          setAwaitingApkBrowserAuth(false);
           setIsLoading(false);
         }
-      })
-      .catch((err) => {
+      } catch (err) {
         if (!active) return;
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: string }).code)
+            : 'auth/unknown';
+        const message = err instanceof Error ? err.message : String(err);
+        console.error('[AuthWelcomeScreen] APK Google signInWithCredential failed:', {
+          code,
+          message,
+          err,
+        });
         setError(mapAuthError(err));
+        setAwaitingApkBrowserAuth(false);
         setIsLoading(false);
-      });
+      }
+    };
+
+    if (isNativeApk) {
+      window.__onMemoryPassApkAuthCallback = (payload) => {
+        void processApkCallback(payload);
+      };
+      const pending = consumePendingNativeApkAuthPayload();
+      if (pending) {
+        void processApkCallback(pending);
+      }
+      const onResumeCheck = () => {
+        if (document.visibilityState === 'hidden') return;
+        const buffered = consumePendingNativeApkAuthPayload();
+        if (buffered) {
+          void processApkCallback(buffered);
+        }
+      };
+      document.addEventListener('visibilitychange', onResumeCheck);
+      window.addEventListener('focus', onResumeCheck);
+      return () => {
+        active = false;
+        delete window.__onMemoryPassApkAuthCallback;
+        document.removeEventListener('visibilitychange', onResumeCheck);
+        window.removeEventListener('focus', onResumeCheck);
+        if (recaptchaVerifierRef.current) {
+          recaptchaVerifierRef.current.clear();
+          recaptchaVerifierRef.current = null;
+        }
+      };
+    }
+
     return () => {
       active = false;
       if (recaptchaVerifierRef.current) {
@@ -82,7 +141,7 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
         recaptchaVerifierRef.current = null;
       }
     };
-  }, []);
+  }, [isNativeApk]);
 
   const mapAuthError = (err: unknown): string => {
     const code =
@@ -90,33 +149,33 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
         ? String((err as { code?: string }).code)
         : '';
     const msg = err instanceof Error ? err.message : '';
-    const isNativeApk =
-      Capacitor.isNativePlatform() ||
-      (typeof window !== 'undefined' &&
-        Boolean(window.AndroidOSBridge?.isNativeBridgeAvailable?.()));
+    const nativeApk = isCapacitorNativeApk();
     if (
       code === 'auth/disallowed-useragent' ||
       msg.toLowerCase().includes('disallowed_useragent')
     ) {
-      return isNativeApk
-        ? 'Google blocks web OAuth popups inside Android APK WebViews. Please sign in using "Sign in with Phone OTP" below.'
+      return nativeApk
+        ? 'Google blocks embedded Android WebView sign-in. Tap "Continue with Google" to sign in via Chrome or use Phone OTP below.'
         : 'Google Sign-In cannot run inside WhatsApp/in-app mini-browsers. Tap ⋮ (top-right) -> Open in Chrome / Vivo Browser, or use Phone OTP below.';
     }
     if (code === 'auth/unauthorized-domain') {
-      return `Domain "${currentHost || 'this URL'}" is not allowlisted in Firebase Auth. Add "${currentHost}" in Firebase Console -> Authentication -> Settings -> Authorized domains, or open your main app URL.`;
+      return `Domain "${currentHost || 'this URL'}" is not allowlisted in Firebase Auth. Add "${currentHost || 'localhost'}" in Firebase Console -> Authentication -> Settings -> Authorized domains, or sign in via Chrome.`;
     }
     if (code === 'auth/popup-closed-by-user') {
-      return 'Sign-in popup was closed before completing.';
+      return 'Google Sign-In was cancelled before completing. Tap "Continue with Google" to try again.';
+    }
+    if (code === 'auth/cancelled-popup-request') {
+      return 'Another Google Sign-In popup is already open. Close it or complete sign-in and try again.';
     }
     if (code === 'auth/popup-blocked') {
       return isEmbeddedIframe
-        ? 'Preview iframe blocked the Google popup. Tap "Open in New Chrome Tab" below to sign in cleanly.'
-        : 'Popup was blocked by your mobile browser. Allow popups or tap Try Google Redirect Sign-In below.';
+        ? 'Preview iframe blocked the Google popup. Tap "Open in New Tab" below to sign in cleanly.'
+        : 'Popup was blocked by your browser. Allow popups for this site and tap "Continue with Google" again.';
     }
     if (code === 'auth/operation-not-supported-in-this-environment') {
       return isEmbeddedIframe
-        ? 'Google Sign-In cannot open inside this embedded frame. Tap "Open in New Chrome Tab" below.'
-        : 'Browser requires redirect sign-in. Tap Try Google Redirect Sign-In below or open in Chrome.';
+        ? 'Google Sign-In popup cannot open inside this embedded frame. Tap "Open in New Tab" below.'
+        : 'This browser environment blocked Google Sign-In popups. Open the app in Chrome or use Phone OTP below.';
     }
     if (code === 'auth/account-exists-with-different-credential') {
       return 'An account already exists with this email using a different sign-in method.';
@@ -125,7 +184,7 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
       return 'Network error while connecting to Firebase Auth. Check your internet and retry.';
     }
     if (code === 'auth/operation-not-allowed') {
-      return 'Phone authentication is not enabled yet in your Firebase Console (Authentication -> Sign-in method -> Phone).';
+      return 'This sign-in method is not enabled yet in Firebase Console (Authentication -> Sign-in method).';
     }
     if (code === 'auth/billing-not-enabled') {
       return 'Firebase Phone Auth SMS requires Blaze billing enabled in the Firebase Console.';
@@ -139,37 +198,55 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
     return msg || 'Authentication failed.';
   };
 
-  const handleGoogleSignIn = async (useRedirect = false) => {
+  const handleGoogleSignIn = async () => {
     setError('');
     setIsLoading(true);
-    try {
-      if (useRedirect && !isEmbeddedIframe) {
-        await signInWithRedirect(auth, googleProvider);
-      } else {
-        await signInWithPopup(auth, googleProvider);
+    if (isNativeApk) {
+      try {
+        const res = await launchApkGoogleBrowserSignIn();
+        if (!res.launched) {
+          console.error('[AuthWelcomeScreen] Native APK Google Sign-In failed to launch:', {
+            error: res.error,
+          });
+          setAwaitingApkBrowserAuth(false);
+          setError(res.error || 'Could not start Google Sign-In in Chrome.');
+        } else {
+          setAwaitingApkBrowserAuth(true);
+        }
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: string }).code)
+            : 'apk/launch-failed';
+        const message = err instanceof Error ? err.message : String(err);
+        console.error('[AuthWelcomeScreen] Native APK Google Sign-In error:', {
+          code,
+          message,
+          err,
+        });
+        setAwaitingApkBrowserAuth(false);
+        setError(mapAuthError(err));
+      } finally {
         setIsLoading(false);
       }
+      return;
+    }
+
+    try {
+      await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code?: string }).code)
-          : '';
-      if (
-        !useRedirect &&
-        !isEmbeddedIframe &&
-        (code === 'auth/popup-blocked' ||
-          code === 'auth/operation-not-supported-in-this-environment')
-      ) {
-        try {
-          await signInWithRedirect(auth, googleProvider);
-          return;
-        } catch (redirectErr) {
-          setError(mapAuthError(redirectErr));
-          setIsLoading(false);
-          return;
-        }
-      }
+          : 'auth/unknown';
+      const message = err instanceof Error ? err.message : String(err);
+      console.error('[AuthWelcomeScreen] Google signInWithPopup failed:', {
+        code,
+        message,
+        err,
+      });
       setError(mapAuthError(err));
+    } finally {
       setIsLoading(false);
     }
   };
@@ -347,7 +424,7 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
             <>
               <button
                 type="button"
-                onClick={() => handleGoogleSignIn(false)}
+                onClick={handleGoogleSignIn}
                 disabled={isLoading}
                 className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-gradient-to-r from-blue-600 via-blue-500 to-cyan-500 text-white font-semibold text-sm flex items-center justify-center gap-3 shadow-[0_6px_22px_rgba(37,99,235,0.35)] hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-70"
               >
@@ -407,13 +484,31 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
 
               <PWAInstallButton variant="auth" />
 
+              {awaitingApkBrowserAuth && !error && (
+                <div className="rounded-xl bg-cyan-50 dark:bg-cyan-500/12 border border-cyan-200 dark:border-cyan-400/30 p-3 text-xs text-cyan-900 dark:text-cyan-100 flex items-center justify-between gap-2">
+                  <span className="leading-relaxed">
+                    Complete Google Sign-In in Chrome and tap <strong>Return to AI Memory Pass</strong>.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearPendingApkNonce();
+                      setAwaitingApkBrowserAuth(false);
+                    }}
+                    className="shrink-0 font-semibold underline cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+
               {error && (
                 <div className="rounded-xl bg-rose-50 dark:bg-rose-500/12 border border-rose-200 dark:border-rose-500/35 p-3 text-xs text-rose-700 dark:text-rose-200 flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                   <div className="space-y-2">
                     <p className="leading-relaxed">{error}</p>
-                    <div className="flex flex-wrap items-center gap-3">
-                      {isEmbeddedIframe && (
+                    {isEmbeddedIframe && (
+                      <div className="flex flex-wrap items-center gap-3">
                         <a
                           href={currentHref}
                           target="_blank"
@@ -423,19 +518,8 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
                           <span>Open in New Tab</span>
                           <ExternalLink className="w-3 h-3" />
                         </a>
-                      )}
-                      {!isEmbeddedIframe &&
-                        (error.toLowerCase().includes('redirect') ||
-                          error.toLowerCase().includes('popup')) && (
-                          <button
-                            type="button"
-                            onClick={() => handleGoogleSignIn(true)}
-                            className="underline text-amber-700 dark:text-amber-300 hover:opacity-80 cursor-pointer"
-                          >
-                            Try Google Redirect Sign-In
-                          </button>
-                        )}
-                    </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}

@@ -28,6 +28,10 @@ import { MoreHubView } from './components/MoreHubView';
 import { RobotMascot } from './components/RobotMascot';
 import { UNIVERSAL_APP_REGISTRY } from './lib/appRegistry';
 import {
+  isCapacitorNativeApk,
+  launchApkGoogleBrowserSignIn,
+} from './lib/apkAuthBridge';
+import {
   DEFAULT_APP_MASTER_SWITCHES,
   DEFAULT_BROADCAST_ALERT,
   DEFAULT_FEATURE_KILL_SWITCH,
@@ -1169,6 +1173,18 @@ export default function App() {
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
       setIsSidebarOpen(false);
     }
+    if (isCapacitorNativeApk()) {
+      await handleSignOut();
+      try {
+        const res = await launchApkGoogleBrowserSignIn();
+        if (!res.launched) {
+          console.error('[App] Native APK switch account failed to launch:', { error: res.error });
+        }
+      } catch (err) {
+        console.error('[App] Native APK switch account error:', err);
+      }
+      return;
+    }
     const prevUid = userProfile?.uid || auth.currentUser?.uid || null;
     try {
       const cred = await signInWithPopup(auth, googleProvider);
@@ -1179,8 +1195,10 @@ export default function App() {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code?: string }).code)
-          : '';
-      if (code === 'auth/popup-closed-by-user') {
+          : 'auth/unknown';
+      const message = err instanceof Error ? err.message : String(err);
+      console.error('[App] Google switch-account signInWithPopup failed:', { code, message, err });
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         return;
       }
       setAdminSession(null);

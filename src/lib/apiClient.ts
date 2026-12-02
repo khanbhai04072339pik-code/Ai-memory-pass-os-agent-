@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { auth } from './firebase';
 
 /**
@@ -39,11 +40,21 @@ export function sanitizeApiBaseUrl(rawValue: unknown): string {
   }
 }
 
+const FALLBACK_APK_BACKEND_URL =
+  'https://ais-pre-hzejlesa4udnonx7uki6a3-218813942852.asia-east1.run.app';
 const RAW_API_BASE = sanitizeApiBaseUrl(import.meta.env.VITE_API_BASE_URL);
 export const DEFAULT_REMOTE_BACKEND_URL = RAW_API_BASE;
 
 export function getResolvedBackendBaseUrl(): string {
   if (RAW_API_BASE) return RAW_API_BASE;
+  if (
+    typeof window !== 'undefined' &&
+    (Capacitor.isNativePlatform() ||
+      Boolean(window.AndroidOSBridge?.isNativeBridgeAvailable?.()) ||
+      window.location?.protocol === 'capacitor:')
+  ) {
+    return FALLBACK_APK_BACKEND_URL;
+  }
   return '';
 }
 

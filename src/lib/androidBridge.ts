@@ -44,12 +44,20 @@ export interface NativeAndroidBridgeInterface {
   executeInteractiveStep?: (payloadJson: string) => string;
   syncAgentSession?: (backendBaseUrl: string, authToken: string, voiceLanguage: string) => void;
   requestAudioPermission?: () => void;
+  openExternalAuthUrl?: (url: string) => string;
+  consumePendingApkAuthResult?: () => string;
 }
 
 declare global {
   interface Window {
     AndroidOSBridge?: NativeAndroidBridgeInterface;
     __onMemoryPassAgentEvent?: (event: NativeAndroidBridgeEvent) => void;
+    __onMemoryPassApkAuthCallback?: (payload: {
+      idToken?: string;
+      accessToken?: string;
+      nonce?: string;
+      error?: string;
+    }) => void;
   }
 }
 

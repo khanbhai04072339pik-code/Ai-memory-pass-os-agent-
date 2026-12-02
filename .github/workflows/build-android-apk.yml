@@ -67,6 +67,7 @@ jobs:
       - name: TypeScript Verification & Web Build + Capacitor Android Sync
         env:
           VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || vars.VITE_API_BASE_URL || 'https://ais-pre-hzejlesa4udnonx7uki6a3-218813942852.asia-east1.run.app' }}
+          VITE_FIREBASE_CONFIG: ${{ vars.VITE_FIREBASE_CONFIG || '' }}
         run: |
           npm run lint
           npm run build

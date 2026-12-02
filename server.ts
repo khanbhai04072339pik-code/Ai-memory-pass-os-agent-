@@ -85,6 +85,41 @@ const firebaseAdminApp =
     ? getApp()
     : initializeApp({ projectId: FIREBASE_PROJECT_ID });
 
+function resolvePublicFirebaseWebConfig(): Record<string, string> {
+  const pickPublicFields = (src: Record<string, unknown>): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const key of ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId']) {
+      const val = src[key];
+      if (typeof val === 'string' && val.trim()) {
+        out[key] = val.trim();
+      }
+    }
+    return out;
+  };
+  const envCfg = (process.env.VITE_FIREBASE_CONFIG || '').trim();
+  if (envCfg.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(envCfg) as Record<string, unknown>;
+      const picked = pickPublicFields(parsed);
+      if (picked.apiKey && picked.projectId) return picked;
+    } catch {
+      // Fallback to firebase-applet-config.json
+    }
+  }
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Record<string, unknown>;
+      return pickPublicFields(parsed);
+    }
+  } catch {
+    // Ignore
+  }
+  return { projectId: FIREBASE_PROJECT_ID };
+}
+
+const PUBLIC_FIREBASE_WEB_CONFIG = resolvePublicFirebaseWebConfig();
+
 function buildAllowedCorsOrigins(): Set<string> {
   const allowed = new Set<string>([
     'https://localhost',
@@ -2137,6 +2172,138 @@ app.get('/api/app-status', (_req, res) => {
     globalKillSwitch: liveGlobalKillSwitch,
     featureKillSwitch: liveFeatureKillSwitch,
   });
+});
+
+// External-browser Google Sign-In relay for Capacitor Android APK (avoids localhost & WebView OAuth blocks)
+app.get('/api/auth/apk-bridge', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.query.ping === '1') {
+    return res.json({
+      ok: Boolean(PUBLIC_FIREBASE_WEB_CONFIG.apiKey && PUBLIC_FIREBASE_WEB_CONFIG.authDomain),
+      bridge: 'apk-google-auth',
+      projectId: PUBLIC_FIREBASE_WEB_CONFIG.projectId || FIREBASE_PROJECT_ID,
+      authDomain: PUBLIC_FIREBASE_WEB_CONFIG.authDomain || '',
+    });
+  }
+
+  const rawNonce = typeof req.query.nonce === 'string' ? req.query.nonce.trim() : '';
+  const validNonce = /^[A-Za-z0-9_-]{8,96}$/.test(rawNonce) ? rawNonce : '';
+  if (!validNonce) {
+    return res.status(400).type('html').send(`<!doctype html><html><body style="font-family:system-ui,sans-serif;background:#0b0d10;color:#f1f5f9;padding:32px;text-align:center;"><h2>Invalid Auth Session</h2><p>Please close this tab and tap <b>Continue with Google</b> again inside the AI Memory Pass app.</p></body></html>`);
+  }
+
+  if (!PUBLIC_FIREBASE_WEB_CONFIG.apiKey || !PUBLIC_FIREBASE_WEB_CONFIG.authDomain) {
+    return res.status(500).type('html').send(`<!doctype html><html><body style="font-family:system-ui,sans-serif;background:#0b0d10;color:#f1f5f9;padding:32px;text-align:center;"><h2>Firebase Config Missing</h2><p>Public Firebase Web config is unavailable on this backend server.</p></body></html>`);
+  }
+
+  const safeCfgJson = JSON.stringify(PUBLIC_FIREBASE_WEB_CONFIG).replace(/</g, '\\u003c');
+  const safeNonceJson = JSON.stringify(validNonce).replace(/</g, '\\u003c');
+
+  return res.type('html').send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AI Memory Pass · Google Sign-In</title>
+  <style>
+    body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#070b18;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;padding:20px}
+    .card{max-width:400px;width:100%;background:#0f172a;border:1px solid rgba(56,189,248,.28);border-radius:20px;padding:24px;box-shadow:0 16px 40px rgba(0,0,0,.45)}
+    h1{margin:0 0 8px;font-size:20px}
+    p{margin:0 0 18px;font-size:14px;line-height:1.5;color:#cbd5e1}
+    .btn{display:block;width:100%;box-sizing:border-box;text-align:center;text-decoration:none;border:0;border-radius:12px;padding:14px 16px;font-size:15px;font-weight:600;cursor:pointer;color:#fff;background:linear-gradient(90deg,#2563eb,#06b6d4)}
+    .btn:disabled{opacity:.65;cursor:not-allowed}
+    .btn-sec{margin-top:10px;background:#1e293b;border:1px solid rgba(148,163,184,.3)}
+    .err{margin-top:14px;padding:12px;border-radius:12px;background:rgba(244,63,94,.14);border:1px solid rgba(244,63,94,.4);color:#fecdd3;font-size:13px;line-height:1.45;display:none}
+    .ok{margin-top:14px;padding:14px;border-radius:12px;background:rgba(16,185,129,.14);border:1px solid rgba(16,185,129,.4);color:#a7f3d0;font-size:13px;line-height:1.5;display:none}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Sign in to AI Memory Pass</h1>
+    <p id="subtitle">Authenticate securely with Google in Chrome, then return straight to your Android app.</p>
+    <button id="googleBtn" class="btn" disabled>Loading Google Sign-In…</button>
+    <div id="okBox" class="ok">
+      <div id="okText">Signed in! Opening AI Memory Pass…</div>
+      <a id="returnLink" href="#" class="btn" style="margin-top:12px;">Return to AI Memory Pass App</a>
+    </div>
+    <div id="errBox" class="err"></div>
+  </div>
+  <script type="module">
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js';
+    import { getAuth, GoogleAuthProvider, signInWithPopup } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js';
+
+    const firebaseConfig = ${safeCfgJson};
+    const nonce = ${safeNonceJson};
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+
+    const googleBtn = document.getElementById('googleBtn');
+    const errBox = document.getElementById('errBox');
+    const okBox = document.getElementById('okBox');
+    const okText = document.getElementById('okText');
+    const returnLink = document.getElementById('returnLink');
+
+    function showError(msg) {
+      errBox.textContent = msg;
+      errBox.style.display = 'block';
+    }
+
+    function finishWithCredential(result) {
+      const cred = GoogleAuthProvider.credentialFromResult(result);
+      const idToken = cred?.idToken || '';
+      const accessToken = cred?.accessToken || '';
+      if (!idToken && !accessToken) {
+        showError('Google did not return an OAuth token. Please try again.');
+        googleBtn.disabled = false;
+        googleBtn.textContent = 'Continue with Google';
+        return;
+      }
+      const deepLink =
+        'com.aimemorypass.agent://auth-callback#idToken=' + encodeURIComponent(idToken) +
+        '&accessToken=' + encodeURIComponent(accessToken) +
+        '&nonce=' + encodeURIComponent(nonce);
+      returnLink.href = deepLink;
+      okText.textContent = 'Signed in as ' + (result.user?.email || 'Google user') + '. Returning to AI Memory Pass…';
+      okBox.style.display = 'block';
+      googleBtn.style.display = 'none';
+      errBox.style.display = 'none';
+      window.location.href = deepLink;
+    }
+
+    googleBtn.disabled = false;
+    googleBtn.textContent = 'Continue with Google';
+
+    googleBtn.addEventListener('click', async () => {
+      errBox.style.display = 'none';
+      googleBtn.disabled = true;
+      googleBtn.textContent = 'Connecting to Google…';
+      try {
+        const res = await signInWithPopup(auth, provider);
+        finishWithCredential(res);
+      } catch (err) {
+        const code = err?.code || 'auth/unknown';
+        const msg = err?.message || 'Google Sign-In failed.';
+        console.error('[apk-bridge] Google signInWithPopup failed:', { code, msg, err });
+        if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+          showError('Sign-in was cancelled before completing. Tap "Continue with Google" to try again.');
+        } else if (code === 'auth/popup-blocked') {
+          showError('Chrome blocked the Google Sign-In popup. Allow popups for this site and tap "Continue with Google" again.');
+        } else if (code === 'auth/unauthorized-domain') {
+          showError('Domain "' + window.location.hostname + '" must be added to Firebase Console -> Authentication -> Settings -> Authorized domains.');
+        } else if (code === 'auth/network-request-failed') {
+          showError('Network error while connecting to Google Sign-In. Check your internet connection and retry.');
+        } else {
+          showError(msg + (code ? ' (' + code + ')' : ''));
+        }
+        googleBtn.disabled = false;
+        googleBtn.textContent = 'Continue with Google';
+      }
+    });
+  </script>
+</body>
+</html>`);
 });
 
 // #8 Server-Side API Key Rotator Endpoints (Keys NEVER returned unmasked to browser)
