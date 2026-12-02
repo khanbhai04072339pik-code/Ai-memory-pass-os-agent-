@@ -279,6 +279,8 @@ class MemoryPassAccessibilityService : AccessibilityService(), TextToSpeech.OnIn
             }
 
             when (stage) {
+                Stage.WAIT_FOR_FOREGROUND_GREETING -> Unit
+
                 Stage.WAIT_AND_CLICK_MEDIA_RESULT -> {
                     val targetFocused = isTargetPackageInForeground(wf)
                     if (targetFocused || attemptCount >= 3) {
@@ -1311,7 +1313,7 @@ class MemoryPassAccessibilityService : AccessibilityService(), TextToSpeech.OnIn
     private fun trySubmitActiveInput(node: AccessibilityNodeInfo) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
-                if (node.performAction(AccessibilityNodeInfo.ACTION_IME_ENTER)) {
+                if (node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) {
                     return
                 }
             } catch (_: Exception) {

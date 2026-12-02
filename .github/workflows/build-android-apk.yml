@@ -1,4 +1,4 @@
- name: Build Android APK
+name: Build Android APK
 
 on:
   workflow_dispatch:
@@ -11,6 +11,9 @@ on:
     branches:
       - main
       - master
+
+permissions:
+  contents: read
 
 jobs:
   build-apk:
@@ -38,19 +41,15 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Setup Android SDK & Licenses
-        env:
-          ANDROID_HOME: /usr/local/lib/android/sdk
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Ensure Android SDK Platform 36 & Build Tools
+        shell: bash
         run: |
-          mkdir -p "$ANDROID_HOME/cmdline-tools"
-          curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdline-tools.zip
-          unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-extracted
-          rm -rf "$ANDROID_HOME/cmdline-tools/latest"
-          mv /tmp/cmdline-extracted/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
-          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          yes | sdkmanager --install "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Setup Gradle Cache
         uses: gradle/actions/setup-gradle@v4
@@ -60,9 +59,9 @@ jobs:
           npm_config_legacy_peer_deps: 'true'
         run: |
           if [ -f package-lock.json ]; then
-            npm ci --no-audit --no-fund
+            npm ci --legacy-peer-deps --no-audit --no-fund
           else
-            npm install --no-audit --no-fund
+            npm install --legacy-peer-deps --no-audit --no-fund
           fi
 
       - name: TypeScript Verification & Web Build + Capacitor Android Sync
@@ -75,6 +74,7 @@ jobs:
 
       - name: Build Debug APK with Gradle
         run: |
+          sed -i 's/\r$//' android/gradlew
           chmod +x android/gradlew
           cd android
           ./gradlew assembleDebug --no-daemon --stacktrace
@@ -87,4 +87,3 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
-          
