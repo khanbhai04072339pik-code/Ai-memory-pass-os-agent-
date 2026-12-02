@@ -1173,18 +1173,6 @@ export default function App() {
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
       setIsSidebarOpen(false);
     }
-    if (isCapacitorNativeApk()) {
-      await handleSignOut();
-      try {
-        const res = await launchApkGoogleBrowserSignIn();
-        if (!res.launched) {
-          console.error('[App] Native APK switch account failed to launch:', { error: res.error });
-        }
-      } catch (err) {
-        console.error('[App] Native APK switch account error:', err);
-      }
-      return;
-    }
     const prevUid = userProfile?.uid || auth.currentUser?.uid || null;
     try {
       const cred = await signInWithPopup(auth, googleProvider);
@@ -1199,6 +1187,26 @@ export default function App() {
       const message = err instanceof Error ? err.message : String(err);
       console.error('[App] Google switch-account signInWithPopup failed:', { code, message, err });
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      if (
+        isCapacitorNativeApk() &&
+        (code === 'auth/popup-blocked' ||
+          code === 'auth/disallowed-useragent' ||
+          code === 'auth/operation-not-supported-in-this-environment' ||
+          code === 'auth/unauthorized-domain')
+      ) {
+        await handleSignOut();
+        try {
+          const res = await launchApkGoogleBrowserSignIn();
+          if (!res.launched) {
+            console.error('[App] Native APK switch account Chrome bridge unavailable:', {
+              error: res.error,
+            });
+          }
+        } catch (bridgeErr) {
+          console.error('[App] Native APK switch account error:', bridgeErr);
+        }
         return;
       }
       setAdminSession(null);
@@ -2502,6 +2510,18 @@ export default function App() {
               </button>
             </div>
           </div>
+        </div>
+      );
+    }
+
+    if (auth.currentUser) {
+      return (
+        <div className="h-dvh w-full cosmic-canvas text-slate-900 dark:text-slate-100 flex flex-col items-center justify-center gap-4 px-6 text-center">
+          <RobotMascot variant="avatar" className="w-12 h-12" />
+          <Loader2 className="w-5 h-5 animate-spin text-blue-500 dark:text-cyan-400" />
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+            Signing in &amp; syncing your Cloud Memory…
+          </p>
         </div>
       );
     }

@@ -159,7 +159,7 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
         : 'Google Sign-In cannot run inside WhatsApp/in-app mini-browsers. Tap ⋮ (top-right) -> Open in Chrome / Vivo Browser, or use Phone OTP below.';
     }
     if (code === 'auth/unauthorized-domain') {
-      return `Domain "${currentHost || 'this URL'}" is not allowlisted in Firebase Auth. Add "${currentHost || 'localhost'}" in Firebase Console -> Authentication -> Settings -> Authorized domains, or sign in via Chrome.`;
+      return `Domain "${currentHost || 'localhost'}" is not allowlisted in Firebase Auth. In Firebase Console (project practical-starlight-s7cdj) -> Authentication -> Settings -> Authorized domains, add "${currentHost || 'localhost'}".`;
     }
     if (code === 'auth/popup-closed-by-user') {
       return 'Google Sign-In was cancelled before completing. Tap "Continue with Google" to try again.';
@@ -201,39 +201,9 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
   const handleGoogleSignIn = async () => {
     setError('');
     setIsLoading(true);
-    if (isNativeApk) {
-      try {
-        const res = await launchApkGoogleBrowserSignIn();
-        if (!res.launched) {
-          console.error('[AuthWelcomeScreen] Native APK Google Sign-In failed to launch:', {
-            error: res.error,
-          });
-          setAwaitingApkBrowserAuth(false);
-          setError(res.error || 'Could not start Google Sign-In in Chrome.');
-        } else {
-          setAwaitingApkBrowserAuth(true);
-        }
-      } catch (err) {
-        const code =
-          typeof err === 'object' && err !== null && 'code' in err
-            ? String((err as { code?: string }).code)
-            : 'apk/launch-failed';
-        const message = err instanceof Error ? err.message : String(err);
-        console.error('[AuthWelcomeScreen] Native APK Google Sign-In error:', {
-          code,
-          message,
-          err,
-        });
-        setAwaitingApkBrowserAuth(false);
-        setError(mapAuthError(err));
-      } finally {
-        setIsLoading(false);
-      }
-      return;
-    }
-
     try {
       await signInWithPopup(auth, googleProvider);
+      setAwaitingApkBrowserAuth(false);
     } catch (err) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
@@ -243,8 +213,32 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
       console.error('[AuthWelcomeScreen] Google signInWithPopup failed:', {
         code,
         message,
+        isNativeApk,
         err,
       });
+
+      if (
+        isNativeApk &&
+        (code === 'auth/popup-blocked' ||
+          code === 'auth/disallowed-useragent' ||
+          code === 'auth/operation-not-supported-in-this-environment' ||
+          code === 'auth/unauthorized-domain')
+      ) {
+        try {
+          const bridgeRes = await launchApkGoogleBrowserSignIn();
+          if (bridgeRes.launched) {
+            setAwaitingApkBrowserAuth(true);
+            return;
+          }
+          console.warn('[AuthWelcomeScreen] External APK Chrome bridge unavailable:', {
+            bridgeError: bridgeRes.error,
+          });
+        } catch (bridgeErr) {
+          console.warn('[AuthWelcomeScreen] External APK Chrome bridge fallback threw:', bridgeErr);
+        }
+      }
+
+      setAwaitingApkBrowserAuth(false);
       setError(mapAuthError(err));
     } finally {
       setIsLoading(false);
