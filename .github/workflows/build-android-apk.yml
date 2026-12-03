@@ -15,9 +15,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-apk:
+    name: Build AI Memory Pass APK
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -42,14 +49,49 @@ jobs:
           java-version: '21'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: 'false'
+          log-accepted-android-sdk-licenses: 'false'
+          packages: ''
 
-      - name: Ensure Android SDK Platform 36 & Build Tools
+      - name: Accept Android SDK Licenses & Install Platform 36
         shell: bash
         run: |
           set +o pipefail
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          yes | sdkmanager --install "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$SDK_DIR"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+
+          SDKMANAGER=""
+          if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          elif [ -d "$SDK_DIR/cmdline-tools" ]; then
+            SDKMANAGER="$(find "$SDK_DIR/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "$SDKMANAGER" ] && command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::Android sdkmanager binary not found under $SDK_DIR"
+            exit 1
+          fi
+
+          echo "Using sdkmanager: $SDKMANAGER (ANDROID_HOME=$SDK_DIR)"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+
+          yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses
+          yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
+          yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses
+
+          test -d "$SDK_DIR/platforms/android-36"
+          test -d "$SDK_DIR/build-tools/36.0.0"
+          ls -la "$SDK_DIR/licenses"
 
       - name: Setup Gradle Cache
         uses: gradle/actions/setup-gradle@v4
@@ -64,7 +106,7 @@ jobs:
             npm install --legacy-peer-deps --no-audit --no-fund
           fi
 
-      - name: TypeScript Verification & Web Build + Capacitor Android Sync
+      - name: TypeScript Verification, Web Build & Capacitor Android Sync
         env:
           VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || vars.VITE_API_BASE_URL || 'https://ais-pre-hzejlesa4udnonx7uki6a3-218813942852.asia-east1.run.app' }}
           VITE_FIREBASE_CONFIG: ${{ vars.VITE_FIREBASE_CONFIG || '' }}
@@ -79,6 +121,7 @@ jobs:
           chmod +x android/gradlew
           cd android
           ./gradlew assembleDebug --no-daemon --stacktrace
+          test -f app/build/outputs/apk/debug/app-debug.apk
           ls -lh app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload AI Memory Pass APK
