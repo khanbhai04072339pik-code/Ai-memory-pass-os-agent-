@@ -37,7 +37,7 @@ service cloud.firestore {
     }
 
     function isOwner(userId) {
-      return isVerifiedAccount() && request.auth.uid == userId;
+      return isSignedIn() && request.auth.uid == userId;
     }
 
     function isPrimarySuperAdmin() {
@@ -664,7 +664,7 @@ service cloud.firestore {
     match /config/{configId} {
       allow get: if isValidId(configId) && (
         (configId in ['paymentSettings', 'pricingSettings', 'quotaSettings', 'appMasterSwitches', 'broadcastAlert', 'featureKillSwitch', 'appKillSwitch', 'popupBanner'] &&
-          (isVerifiedAccount() || isAdmin())) ||
+          (isSignedIn() || isAdmin())) ||
         (configId == 'aiBehaviorSettings' && isAdmin())
       );
       allow create: if isValidId(configId) && canWriteConfigDoc(configId) &&
@@ -678,7 +678,7 @@ service cloud.firestore {
     // Admin-generated Promo Codes
     match /promoCodes/{promoId} {
       allow list: if isAdmin();
-      allow get: if isValidId(promoId) && (isAdmin() || (isVerifiedAccount() && existing().active == true));
+      allow get: if isValidId(promoId) && (isAdmin() || (isSignedIn() && existing().active == true));
       allow create: if isValidId(promoId) && isFinanceOrSuperAdmin() &&
         isValidPromoCode(incoming()) &&
         incoming().code == promoId &&
@@ -703,7 +703,7 @@ service cloud.firestore {
 
     // Live User Session & Device Inspector
     match /userSessions/{userId} {
-      allow list: if isAdmin() || (isVerifiedAccount() && existing().uid == request.auth.uid);
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow create: if isValidId(userId) && isOwner(userId) &&
         isValidUserSession(incoming(), userId) &&
@@ -737,9 +737,9 @@ service cloud.firestore {
 
     // Automated Fraud & Scam Shield Logs
     match /scamReports/{reportId} {
-      allow list: if isAdmin() || (isVerifiedAccount() && existing().uid == request.auth.uid);
-      allow get: if isValidId(reportId) && (isAdmin() || (isVerifiedAccount() && existing().uid == request.auth.uid));
-      allow create: if isValidId(reportId) && isVerifiedAccount() &&
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+      allow get: if isValidId(reportId) && (isAdmin() || (isSignedIn() && existing().uid == request.auth.uid));
+      allow create: if isValidId(reportId) && isSignedIn() &&
         isValidScamReport(incoming()) &&
         incoming().uid == request.auth.uid &&
         incoming().createdAt == request.time;
@@ -748,8 +748,8 @@ service cloud.firestore {
 
     // Wallet Credit / Debit Transaction Ledger
     match /walletTransactions/{txId} {
-      allow list: if isAdmin() || (isVerifiedAccount() && existing().targetUid == request.auth.uid);
-      allow get: if isValidId(txId) && (isAdmin() || (isVerifiedAccount() && existing().targetUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().targetUid == request.auth.uid);
+      allow get: if isValidId(txId) && (isAdmin() || (isSignedIn() && existing().targetUid == request.auth.uid));
       allow create: if isValidId(txId) && isFinanceOrSuperAdmin() &&
         isValidWalletTransaction(incoming()) &&
         incoming().createdAt == request.time;
@@ -757,9 +757,9 @@ service cloud.firestore {
 
     // Real-time UPI UTR & Payment Screenshot Verification Queue
     match /paymentRequests/{requestId} {
-      allow list: if isAdmin() || (isVerifiedAccount() && existing().uid == request.auth.uid);
-      allow get: if isValidId(requestId) && (isAdmin() || (isVerifiedAccount() && existing().uid == request.auth.uid));
-      allow create: if isValidId(requestId) && isVerifiedAccount() &&
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+      allow get: if isValidId(requestId) && (isAdmin() || (isSignedIn() && existing().uid == request.auth.uid));
+      allow create: if isValidId(requestId) && isSignedIn() &&
         isValidPaymentRequest(incoming()) &&
         incoming().uid == request.auth.uid &&
         incoming().status == 'pending' &&

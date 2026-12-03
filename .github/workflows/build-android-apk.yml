@@ -82,6 +82,7 @@ jobs:
           echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
           echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
 
+          mkdir -p "$SDK_DIR/licenses"
           yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses
           yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install \
             "platform-tools" \

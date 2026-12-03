@@ -110,7 +110,20 @@ class MainActivity : BridgeActivity() {
         webView.webChromeClient = PopupBridgeWebChromeClient(activeBridge)
     }
 
-    private fun dismissPopupDialog() {
+    private fun dispatchPopupClosedToParentWebView() {
+        val mainWebView = this.bridge?.webView ?: return
+        mainWebView.postDelayed({
+            try {
+                mainWebView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('amp-oauth-popup-closed'));",
+                    null
+                )
+            } catch (_: Exception) {
+            }
+        }, 350)
+    }
+
+    private fun dismissPopupDialog(userCancelled: Boolean = false) {
         val dialog = activePopupDialog
         val popupWebView = activePopupWebView
         activePopupDialog = null
@@ -119,6 +132,13 @@ class MainActivity : BridgeActivity() {
         try {
             CookieManager.getInstance().flush()
         } catch (_: Exception) {
+        }
+
+        if (popupWebView != null) {
+            try {
+                popupWebView.evaluateJavascript("try { window.close(); } catch (_) {}", null)
+            } catch (_: Exception) {
+            }
         }
 
         if (dialog != null && dialog.isShowing) {
@@ -134,6 +154,10 @@ class MainActivity : BridgeActivity() {
                 popupWebView.destroy()
             } catch (_: Exception) {
             }
+        }
+
+        if (userCancelled) {
+            dispatchPopupClosedToParentWebView()
         }
     }
 
@@ -207,7 +231,7 @@ class MainActivity : BridgeActivity() {
                 val pad = (8 * resources.displayMetrics.density).toInt()
                 setPadding(pad, pad / 2, pad, pad / 2)
                 setOnClickListener {
-                    dismissPopupDialog()
+                    dismissPopupDialog(userCancelled = true)
                 }
             }
 
@@ -227,12 +251,12 @@ class MainActivity : BridgeActivity() {
                 ): Boolean {
                     val url = request?.url ?: return false
                     val scheme = url.scheme?.lowercase().orEmpty()
-                    if (scheme == "http" || scheme == "https") {
+                    if (scheme == "http" || scheme == "https" || scheme == "about") {
                         return false
                     }
                     if (scheme == "com.aimemorypass.agent" && url.host == "auth-callback") {
                         AndroidOSBridge.dispatchApkAuthCallback(url)
-                        dismissPopupDialog()
+                        dismissPopupDialog(userCancelled = false)
                         return true
                     }
                     return true
@@ -242,7 +266,7 @@ class MainActivity : BridgeActivity() {
             popupWebView.webChromeClient = object : WebChromeClient() {
                 override fun onCloseWindow(window: WebView?) {
                     runOnUiThread {
-                        dismissPopupDialog()
+                        dismissPopupDialog(userCancelled = false)
                     }
                 }
 
@@ -293,7 +317,7 @@ class MainActivity : BridgeActivity() {
                 }
             }
             dialog.setOnCancelListener {
-                dismissPopupDialog()
+                dismissPopupDialog(userCancelled = true)
             }
             dialog.setOnDismissListener {
                 if (activePopupDialog === dialog) {
@@ -318,7 +342,7 @@ class MainActivity : BridgeActivity() {
 
             val transport = resultMsg.obj as? WebView.WebViewTransport
             if (transport == null) {
-                dismissPopupDialog()
+                dismissPopupDialog(userCancelled = true)
                 return false
             }
             transport.webView = popupWebView
@@ -328,7 +352,7 @@ class MainActivity : BridgeActivity() {
 
         override fun onCloseWindow(window: WebView?) {
             runOnUiThread {
-                dismissPopupDialog()
+                dismissPopupDialog(userCancelled = false)
             }
         }
     }

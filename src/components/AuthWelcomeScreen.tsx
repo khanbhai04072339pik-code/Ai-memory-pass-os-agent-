@@ -62,6 +62,8 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
   const isNativeApk = isCapacitorNativeApk();
   const recaptchaContainerRef = useRef<HTMLDivElement>(null);
   const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
+  const isMountedRef = useRef(true);
+  const googleAttemptSeqRef = useRef(0);
   const isEmbeddedIframe =
     typeof window !== 'undefined' && window.self !== window.top;
   const currentHost =
@@ -84,15 +86,16 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
   };
 
   useEffect(() => {
+    isMountedRef.current = true;
     let active = true;
 
     const processApkCallback = async (payload: ApkAuthCallbackPayload) => {
-      if (!active) return;
+      if (!active || !isMountedRef.current) return;
       setError('');
       setIsLoading(true);
       try {
         const res = await completeApkGoogleCallback(payload);
-        if (!active) return;
+        if (!active || !isMountedRef.current) return;
         if (!res.ok) {
           console.error('[AuthWelcomeScreen] APK Google callback rejected:', {
             error: res.error,
@@ -102,7 +105,7 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
           setIsLoading(false);
         }
       } catch (err) {
-        if (!active) return;
+        if (!active || !isMountedRef.current) return;
         const code =
           typeof err === 'object' && err !== null && 'code' in err
             ? String((err as { code?: string }).code)
@@ -128,16 +131,25 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
         void processApkCallback(pending);
       }
       const onResumeCheck = () => {
-        if (document.visibilityState === 'hidden') return;
+        if (document.visibilityState === 'hidden' || !isMountedRef.current) return;
         const buffered = consumePendingNativeApkAuthPayload();
         if (buffered) {
           void processApkCallback(buffered);
+          return;
         }
+        window.setTimeout(() => {
+          if (!active || !isMountedRef.current) return;
+          if (!auth.currentUser) {
+            setIsLoading(false);
+          }
+        }, 1200);
       };
       document.addEventListener('visibilitychange', onResumeCheck);
       window.addEventListener('focus', onResumeCheck);
       return () => {
         active = false;
+        isMountedRef.current = false;
+        googleAttemptSeqRef.current += 1;
         delete window.__onMemoryPassApkAuthCallback;
         document.removeEventListener('visibilitychange', onResumeCheck);
         window.removeEventListener('focus', onResumeCheck);
@@ -147,6 +159,8 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
 
     return () => {
       active = false;
+      isMountedRef.current = false;
+      googleAttemptSeqRef.current += 1;
       clearRecaptchaVerifier();
     };
   }, [isNativeApk]);
@@ -224,12 +238,77 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
   };
 
   const handleGoogleSignIn = async () => {
+    if (isLoading) return;
+    const attemptId = ++googleAttemptSeqRef.current;
     setError('');
     setIsLoading(true);
+
+    const popupCleanupTasks: Array<() => void> = [];
     try {
-      await signInWithPopup(auth, googleProvider);
-      setAwaitingApkBrowserAuth(false);
+      const popupPromise = signInWithPopup(auth, googleProvider);
+      const guardedPopupPromise = new Promise<Awaited<typeof popupPromise>>((resolve, reject) => {
+        let settled = false;
+        let closeGraceTimer: number | null = null;
+        let timeoutTimer: number | null = null;
+
+        const cleanup = () => {
+          if (closeGraceTimer !== null) window.clearTimeout(closeGraceTimer);
+          if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
+          window.removeEventListener('amp-oauth-popup-closed', onNativePopupClosed);
+        };
+        popupCleanupTasks.push(cleanup);
+
+        const onNativePopupClosed = () => {
+          if (settled) return;
+          if (closeGraceTimer !== null) window.clearTimeout(closeGraceTimer);
+          closeGraceTimer = window.setTimeout(() => {
+            if (settled || auth.currentUser) return;
+            settled = true;
+            cleanup();
+            reject(
+              Object.assign(new Error('Google Sign-In popup was closed before completing.'), {
+                code: 'auth/popup-closed-by-user',
+              })
+            );
+          }, 900);
+        };
+
+        window.addEventListener('amp-oauth-popup-closed', onNativePopupClosed);
+        timeoutTimer = window.setTimeout(() => {
+          if (settled || auth.currentUser) return;
+          settled = true;
+          cleanup();
+          reject(
+            Object.assign(new Error('Google Sign-In timed out waiting for a response. Please try again.'), {
+              code: 'auth/network-request-failed',
+            })
+          );
+        }, 90000);
+
+        popupPromise.then(
+          (cred) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(cred);
+          },
+          (popupErr) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(popupErr);
+          }
+        );
+      });
+
+      await guardedPopupPromise;
+      if (isMountedRef.current && googleAttemptSeqRef.current === attemptId) {
+        setAwaitingApkBrowserAuth(false);
+      }
     } catch (err) {
+      if (!isMountedRef.current || googleAttemptSeqRef.current !== attemptId) {
+        return;
+      }
       const code =
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code?: string }).code)
@@ -251,7 +330,7 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
       ) {
         try {
           const bridgeRes = await launchApkGoogleBrowserSignIn();
-          if (bridgeRes.launched) {
+          if (bridgeRes.launched && isMountedRef.current) {
             setAwaitingApkBrowserAuth(true);
             return;
           }
@@ -266,7 +345,10 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
       setAwaitingApkBrowserAuth(false);
       setError(mapAuthError(err));
     } finally {
-      setIsLoading(false);
+      popupCleanupTasks.forEach((fn) => fn());
+      if (isMountedRef.current && googleAttemptSeqRef.current === attemptId) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -352,8 +434,13 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
         message: err instanceof Error ? err.message : String(err),
         err,
       });
-      setError(mapAuthError(err));
-      setIsLoading(false);
+      if (isMountedRef.current) {
+        setError(mapAuthError(err));
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 

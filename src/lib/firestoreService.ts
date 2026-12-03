@@ -227,6 +227,55 @@ function mapUserProfileDoc(
   };
 }
 
+export function buildFallbackUserProfile(
+  fbUser: FirebaseUser,
+  authProvider: 'google' | 'phone' | 'email'
+): UserProfile {
+  const displayName = (
+    fbUser.displayName ||
+    fbUser.email?.split('@')[0] ||
+    fbUser.phoneNumber ||
+    'User'
+  ).slice(0, 120);
+
+  return {
+    uid: fbUser.uid,
+    name: displayName,
+    email: fbUser.email || undefined,
+    phone: fbUser.phoneNumber || undefined,
+    authProvider,
+    activePlan: 'free',
+    activeModel: PLAN_CATALOG.free.modelId,
+    subscriptionStatus: 'free',
+    dailyMessagesUsed: 0,
+    monthlyMessagesUsed: 0,
+    voiceLanguage: DEFAULT_AGENT_SETTINGS.voiceLanguage,
+    preferredVoice: DEFAULT_AGENT_SETTINGS.preferredVoice || DEFAULT_VOICE_ID,
+    securityShieldAlwaysOn: DEFAULT_AGENT_SETTINGS.securityShieldAlwaysOn,
+    callSecretaryEnabled: DEFAULT_AGENT_SETTINGS.callSecretaryEnabled,
+    enabledApps: DEFAULT_AGENT_SETTINGS.enabledApps,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+}
+
+function isTransientFirestoreSyncError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: string }).code).toLowerCase()
+      : '';
+  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  return (
+    code.includes('permission-denied') ||
+    code.includes('unauthenticated') ||
+    code.includes('unavailable') ||
+    code.includes('deadline-exceeded') ||
+    msg.includes('missing or insufficient permissions') ||
+    msg.includes('client is offline') ||
+    msg.includes('unavailable')
+  );
+}
+
 export async function ensureUserProfile(
   fbUser: FirebaseUser,
   authProvider: 'google' | 'phone' | 'email'
@@ -234,7 +283,7 @@ export async function ensureUserProfile(
   const path = `users/${fbUser.uid}`;
   const userDocRef = doc(db, 'users', fbUser.uid);
 
-  try {
+  const attemptSync = async (): Promise<UserProfile> => {
     const snap = await getDoc(userDocRef);
     if (snap.exists()) {
       return mapUserProfileDoc(
@@ -245,16 +294,10 @@ export async function ensureUserProfile(
       );
     }
 
-    const displayName = (
-      fbUser.displayName ||
-      fbUser.email?.split('@')[0] ||
-      fbUser.phoneNumber ||
-      'User'
-    ).slice(0, 120);
-
+    const fallback = buildFallbackUserProfile(fbUser, authProvider);
     const payload: Record<string, unknown> = {
       uid: fbUser.uid,
-      name: displayName,
+      name: fallback.name,
       authProvider,
       activePlan: 'free',
       activeModel: PLAN_CATALOG.free.modelId,
@@ -274,28 +317,26 @@ export async function ensureUserProfile(
     if (fbUser.phoneNumber) payload.phone = fbUser.phoneNumber.slice(0, 32);
 
     await setDoc(userDocRef, payload);
+    return fallback;
+  };
 
-    return {
-      uid: fbUser.uid,
-      name: displayName,
-      email: fbUser.email || undefined,
-      phone: fbUser.phoneNumber || undefined,
-      authProvider,
-      activePlan: 'free',
-      activeModel: PLAN_CATALOG.free.modelId,
-      subscriptionStatus: 'free',
-      dailyMessagesUsed: 0,
-      monthlyMessagesUsed: 0,
-      voiceLanguage: DEFAULT_AGENT_SETTINGS.voiceLanguage,
-      preferredVoice: DEFAULT_AGENT_SETTINGS.preferredVoice || DEFAULT_VOICE_ID,
-      securityShieldAlwaysOn: DEFAULT_AGENT_SETTINGS.securityShieldAlwaysOn,
-      callSecretaryEnabled: DEFAULT_AGENT_SETTINGS.callSecretaryEnabled,
-      enabledApps: DEFAULT_AGENT_SETTINGS.enabledApps,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+  try {
+    return await attemptSync();
+  } catch (firstError) {
+    if (isTransientFirestoreSyncError(firstError)) {
+      try {
+        await fbUser.getIdToken(true);
+      } catch {
+        // Ignore token refresh failure before retry
+      }
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      try {
+        return await attemptSync();
+      } catch (retryError) {
+        handleFirestoreError(retryError, OperationType.WRITE, path);
+      }
+    }
+    handleFirestoreError(firstError, OperationType.WRITE, path);
   }
 }
 

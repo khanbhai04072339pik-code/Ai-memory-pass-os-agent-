@@ -76,6 +76,7 @@ import {
   addHisabEntry,
   addNoteEntry,
   addVoiceAlarm,
+  buildFallbackUserProfile,
   consumeWalletMessageCredit,
   createChatSession,
   deleteCallLog,
@@ -186,6 +187,7 @@ export default function App() {
   } | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [profileLoadError, setProfileLoadError] = useState<string | null>(null);
+  const [isRetryingProfileSync, setIsRetryingProfileSync] = useState(false);
   const [chatPersistWarning, setChatPersistWarning] = useState<string | null>(null);
   const [paymentSettings, setPaymentSettings] = useState<PaymentSettingsConfig>(
     DEFAULT_PAYMENT_SETTINGS
@@ -427,9 +429,13 @@ export default function App() {
           return;
         }
         setUserProfile(profile);
+        setProfileLoadError(null);
       } catch (err) {
-        if (authTransitionSeqRef.current !== seq) return;
-        console.error('Failed to load user profile:', err);
+        if (authTransitionSeqRef.current !== seq || auth.currentUser?.uid !== activeFbUser.uid) {
+          return;
+        }
+        console.error('Failed to load user profile, continuing with provisional session:', err);
+        setUserProfile(buildFallbackUserProfile(activeFbUser, authProvider));
         setProfileLoadError(
           err instanceof Error
             ? err.message
@@ -473,6 +479,7 @@ export default function App() {
     const unsubProfile = subscribeUserProfile(uid, (nextProfile) => {
       if (auth.currentUser?.uid !== uid) return;
       setUserProfile(nextProfile);
+      setProfileLoadError(null);
     });
     const unsubPaymentSettings = subscribePaymentSettings(setPaymentSettings);
     const unsubPricingSettings = subscribePricingSettings(setPricingSettings);
@@ -1167,6 +1174,44 @@ export default function App() {
     await signOut(auth);
   };
 
+  const handleRetryProfileSync = async () => {
+    const fbUser = auth.currentUser;
+    if (!fbUser || adminSession || isRetryingProfileSync) return;
+    setIsRetryingProfileSync(true);
+    const providerId = fbUser.providerData?.[0]?.providerId;
+    const authProvider =
+      providerId === 'phone'
+        ? 'phone'
+        : providerId === 'password'
+          ? 'email'
+          : 'google';
+    try {
+      const profile = await ensureUserProfile(fbUser, authProvider);
+      if (auth.currentUser?.uid !== fbUser.uid) return;
+      setUserProfile(profile);
+      setProfileLoadError(null);
+    } catch (err) {
+      if (auth.currentUser?.uid !== fbUser.uid) return;
+      setProfileLoadError(
+        err instanceof Error ? err.message : 'Unable to reach Cloud Firestore.'
+      );
+    } finally {
+      setIsRetryingProfileSync(false);
+    }
+  };
+
+  useEffect(() => {
+    const uid = userProfile?.uid;
+    if (!uid || !profileLoadError || adminSession || auth.currentUser?.uid !== uid) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void handleRetryProfileSync();
+    }, 4000);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userProfile?.uid, profileLoadError, adminSession]);
+
   const handleSwitchAccount = async () => {
     setActiveSheet(null);
     setActiveNavTab('chat');
@@ -1175,7 +1220,40 @@ export default function App() {
     }
     const prevUid = userProfile?.uid || auth.currentUser?.uid || null;
     try {
-      const cred = await signInWithPopup(auth, googleProvider);
+      let closeSignalTimer: number | undefined;
+      let timeoutTimer: number | undefined;
+      let popupClosedListener: (() => void) | undefined;
+
+      const cred = await Promise.race([
+        signInWithPopup(auth, googleProvider),
+        new Promise<never>((_, reject) => {
+          timeoutTimer = window.setTimeout(() => {
+            reject(
+              Object.assign(new Error('Google sign-in timed out.'), {
+                code: 'auth/popup-closed-by-user',
+              })
+            );
+          }, 90_000);
+          popupClosedListener = () => {
+            if (closeSignalTimer !== undefined) window.clearTimeout(closeSignalTimer);
+            closeSignalTimer = window.setTimeout(() => {
+              reject(
+                Object.assign(new Error('Sign-in popup closed.'), {
+                  code: 'auth/popup-closed-by-user',
+                })
+              );
+            }, 900);
+          };
+          window.addEventListener('amp-oauth-popup-closed', popupClosedListener);
+        }),
+      ]).finally(() => {
+        if (timeoutTimer !== undefined) window.clearTimeout(timeoutTimer);
+        if (closeSignalTimer !== undefined) window.clearTimeout(closeSignalTimer);
+        if (popupClosedListener) {
+          window.removeEventListener('amp-oauth-popup-closed', popupClosedListener);
+        }
+      });
+
       if (cred.user?.uid && cred.user.uid !== prevUid) {
         resetUserWorkspaceState();
       }
@@ -2458,62 +2536,6 @@ export default function App() {
   }
 
   if (!userProfile) {
-    if (auth.currentUser && profileLoadError) {
-      return (
-        <div className="min-h-dvh w-full cosmic-canvas text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
-          <div className="max-w-md w-full rounded-3xl cosmic-card cosmic-card-glow border border-amber-500/35 p-7 text-center space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mx-auto">
-              <AlertTriangle className="w-6 h-6 text-amber-500" />
-            </div>
-            <h1 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
-              Cloud Profile Sync Interrupted
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              Signed in as {auth.currentUser.email || auth.currentUser.phoneNumber || auth.currentUser.uid}, but Cloud Firestore did not respond: {profileLoadError}
-            </p>
-            <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={async () => {
-                  const fbUser = auth.currentUser;
-                  if (!fbUser) return;
-                  setProfileLoadError(null);
-                  const providerId = fbUser.providerData?.[0]?.providerId;
-                  const authProvider =
-                    providerId === 'phone'
-                      ? 'phone'
-                      : providerId === 'password'
-                        ? 'email'
-                        : 'google';
-                  try {
-                    const p = await ensureUserProfile(fbUser, authProvider);
-                    if (auth.currentUser?.uid !== fbUser.uid) return;
-                    setUserProfile(p);
-                  } catch (err) {
-                    setProfileLoadError(
-                      err instanceof Error ? err.message : 'Unable to reach Cloud Firestore.'
-                    );
-                  }
-                }}
-                className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <RefreshCw className="w-4 h-4" />
-                <span>Retry Sync</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleSignOut()}
-                className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-white/[0.06] hover:bg-slate-200 dark:hover:bg-white/[0.1] border border-slate-200 dark:border-white/10 text-sm font-medium text-slate-900 dark:text-white flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <LogOut className="w-4 h-4 text-amber-500" />
-                <span>Sign Out</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      );
-    }
-
     if (auth.currentUser) {
       return (
         <div className="h-dvh w-full cosmic-canvas text-slate-900 dark:text-slate-100 flex flex-col items-center justify-center gap-4 px-6 text-center">
@@ -2711,6 +2733,39 @@ export default function App() {
           alert={broadcastAlert}
           userPlan={userProfile.activePlan}
         />
+
+        {profileLoadError && (
+          <div className="px-4 py-2 bg-amber-500/12 border-b border-amber-500/25 flex items-center justify-between gap-3 text-xs text-amber-800 dark:text-amber-200 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <span className="truncate">
+                Cloud profile sync pending — retrying in background ({profileLoadError})
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={isRetryingProfileSync}
+                onClick={() => void handleRetryProfileSync()}
+                className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                {isRetryingProfileSync ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3 h-3" />
+                )}
+                <span>{isRetryingProfileSync ? 'Syncing…' : 'Retry Cloud Sync'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setProfileLoadError(null)}
+                className="px-2 py-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
 
         {chatPersistWarning && (
           <div className="px-4 py-2 bg-amber-500/12 border-b border-amber-500/25 flex items-center justify-between gap-3 text-xs text-amber-800 dark:text-amber-200 shrink-0">
