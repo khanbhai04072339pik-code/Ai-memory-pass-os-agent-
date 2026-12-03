@@ -121,17 +121,17 @@ class MainActivity : BridgeActivity() {
         } catch (_: Exception) {
         }
 
+        if (dialog != null && dialog.isShowing) {
+            try {
+                dialog.dismiss()
+            } catch (_: Exception) {
+            }
+        }
         if (popupWebView != null) {
             try {
                 (popupWebView.parent as? ViewGroup)?.removeView(popupWebView)
                 popupWebView.stopLoading()
                 popupWebView.destroy()
-            } catch (_: Exception) {
-            }
-        }
-        if (dialog != null && dialog.isShowing) {
-            try {
-                dialog.dismiss()
             } catch (_: Exception) {
             }
         }

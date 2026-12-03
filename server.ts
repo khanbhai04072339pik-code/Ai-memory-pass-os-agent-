@@ -96,7 +96,11 @@ function resolvePublicFirebaseWebConfig(): Record<string, string> {
     }
     return out;
   };
-  const envCfg = (process.env.VITE_FIREBASE_CONFIG || '').trim();
+  const envCfg = (
+    process.env.VITE_FIREBASE_CONFIG ||
+    process.env.FIREBASE_WEB_CONFIG ||
+    ''
+  ).trim();
   if (envCfg.startsWith('{')) {
     try {
       const parsed = JSON.parse(envCfg) as Record<string, unknown>;
@@ -115,7 +119,10 @@ function resolvePublicFirebaseWebConfig(): Record<string, string> {
   } catch {
     // Ignore
   }
-  return { projectId: FIREBASE_PROJECT_ID };
+  return {
+    projectId: FIREBASE_PROJECT_ID,
+    authDomain: `${FIREBASE_PROJECT_ID}.firebaseapp.com`,
+  };
 }
 
 const PUBLIC_FIREBASE_WEB_CONFIG = resolvePublicFirebaseWebConfig();
@@ -162,8 +169,8 @@ app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Credentials', 'true');
-    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,Accept');
   }
   if (req.method === 'OPTIONS') {
     return res.sendStatus(204);
@@ -2288,7 +2295,7 @@ app.get('/api/auth/apk-bridge', (req, res) => {
         console.error('[apk-bridge] Google signInWithPopup failed:', { code, msg, err });
         if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
           showError('Sign-in was cancelled before completing. Tap "Continue with Google" to try again.');
-        } else if (code === 'auth/popup-blocked') {
+        } else if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
           showError('Chrome blocked the Google Sign-In popup. Allow popups for this site and tap "Continue with Google" again.');
         } else if (code === 'auth/unauthorized-domain') {
           showError('Domain "' + window.location.hostname + '" must be added to Firebase Console -> Authentication -> Settings -> Authorized domains.');

@@ -149,24 +149,42 @@ export async function launchApkGoogleBrowserSignIn(): Promise<{
   const pingUrl = apiUrl('/api/auth/apk-bridge?ping=1');
   try {
     const ctrl = new AbortController();
-    const timer = window.setTimeout(() => ctrl.abort(), 5000);
+    const timer = window.setTimeout(() => ctrl.abort(), 3000);
     const resp = await fetch(pingUrl, {
       method: 'GET',
+      headers: { Accept: 'application/json' },
       signal: ctrl.signal,
     }).finally(() => window.clearTimeout(timer));
 
     if (!resp.ok) {
       return {
         launched: false,
-        error:
-          'Backend Google Auth bridge (/api/auth/apk-bridge) is not live yet on your server. Redeploy/publish the backend server first, or sign in with Phone OTP below.',
+        error: `External auth bridge unavailable (HTTP ${resp.status}).`,
       };
     }
-  } catch {
+
+    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.includes('application/json')) {
+      return {
+        launched: false,
+        error: 'External auth bridge returned non-JSON response.',
+      };
+    }
+
+    const pingData = (await resp.json()) as { ok?: boolean };
+    if (!pingData?.ok) {
+      return {
+        launched: false,
+        error: 'External auth bridge is not configured with Firebase Web config.',
+      };
+    }
+  } catch (err) {
     return {
       launched: false,
       error:
-        'Could not reach your backend server for Google Sign-In. Check your internet connection or use Phone OTP below.',
+        err instanceof Error
+          ? `External auth bridge unreachable: ${err.message}`
+          : 'External auth bridge unreachable.',
     };
   }
 

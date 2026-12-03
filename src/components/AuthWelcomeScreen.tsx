@@ -69,6 +69,20 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
   const currentHref =
     typeof window !== 'undefined' ? window.location.href : '/';
 
+  const clearRecaptchaVerifier = () => {
+    if (recaptchaVerifierRef.current) {
+      try {
+        recaptchaVerifierRef.current.clear();
+      } catch {
+        // Ignore clear errors on unrendered/expired reCAPTCHA instances
+      }
+      recaptchaVerifierRef.current = null;
+    }
+    if (recaptchaContainerRef.current) {
+      recaptchaContainerRef.current.innerHTML = '';
+    }
+  };
+
   useEffect(() => {
     let active = true;
 
@@ -127,19 +141,13 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
         delete window.__onMemoryPassApkAuthCallback;
         document.removeEventListener('visibilitychange', onResumeCheck);
         window.removeEventListener('focus', onResumeCheck);
-        if (recaptchaVerifierRef.current) {
-          recaptchaVerifierRef.current.clear();
-          recaptchaVerifierRef.current = null;
-        }
+        clearRecaptchaVerifier();
       };
     }
 
     return () => {
       active = false;
-      if (recaptchaVerifierRef.current) {
-        recaptchaVerifierRef.current.clear();
-        recaptchaVerifierRef.current = null;
-      }
+      clearRecaptchaVerifier();
     };
   }, [isNativeApk]);
 
@@ -184,16 +192,33 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
       return 'Network error while connecting to Firebase Auth. Check your internet and retry.';
     }
     if (code === 'auth/operation-not-allowed') {
-      return 'This sign-in method is not enabled yet in Firebase Console (Authentication -> Sign-in method).';
+      return 'Phone SMS sign-in is disabled on this Firebase project (or restricted on Starter Tier). Please use Continue with Google instead.';
     }
     if (code === 'auth/billing-not-enabled') {
-      return 'Firebase Phone Auth SMS requires Blaze billing enabled in the Firebase Console.';
+      return 'Phone SMS OTP requires Firebase Blaze billing (unavailable on Starter Tier). Please sign in using Continue with Google instead.';
+    }
+    if (
+      code === 'auth/captcha-check-failed' ||
+      code === 'auth/invalid-app-credential' ||
+      code === 'auth/missing-client-identifier' ||
+      code === 'auth/app-not-authorized'
+    ) {
+      return 'Phone verification (reCAPTCHA / Play Integrity) is blocked in this build or on Starter Tier. Please use Continue with Google instead.';
+    }
+    if (code === 'auth/quota-exceeded') {
+      return 'Daily SMS OTP quota has been reached for this Firebase project. Please sign in with Continue with Google instead.';
     }
     if (code === 'auth/invalid-verification-code') {
       return 'Incorrect OTP code. Please verify the SMS code and try again.';
     }
+    if (code === 'auth/code-expired') {
+      return 'This OTP code has expired. Tap Change and request a new code, or use Google Sign-In.';
+    }
     if (code === 'auth/too-many-requests') {
-      return 'Too many verification attempts. Please wait a moment before retrying.';
+      return 'Too many verification attempts. Wait a moment or sign in with Google instead.';
+    }
+    if (msg.toLowerCase().includes('recaptcha has already been rendered')) {
+      return 'Verification widget reset—please tap Send SMS OTP once more, or sign in with Google.';
     }
     return msg || 'Authentication failed.';
   };
@@ -256,31 +281,44 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
     setError('');
     setIsLoading(true);
     try {
-      if (!recaptchaVerifierRef.current && recaptchaContainerRef.current) {
-        recaptchaVerifierRef.current = new RecaptchaVerifier(
-          auth,
-          recaptchaContainerRef.current,
-          { size: 'invisible' }
-        );
-      }
-      if (!recaptchaVerifierRef.current) {
-        throw new Error('reCAPTCHA verifier failed to initialize.');
+      clearRecaptchaVerifier();
+
+      const hostEl = recaptchaContainerRef.current;
+      if (!hostEl) {
+        throw new Error('reCAPTCHA mount element unavailable.');
       }
 
+      // Mount into a fresh disposable child node so Firebase never hits "already been rendered in this element"
+      const mountNode = document.createElement('div');
+      hostEl.appendChild(mountNode);
+
+      const verifier = new RecaptchaVerifier(auth, mountNode, {
+        size: 'invisible',
+        'expired-callback': () => {
+          clearRecaptchaVerifier();
+        },
+      });
+      recaptchaVerifierRef.current = verifier;
+      await verifier.render();
+
       const fullNumber = `+91${cleaned}`;
-      const result = await signInWithPhoneNumber(
-        auth,
-        fullNumber,
-        recaptchaVerifierRef.current
-      );
+      const result = await signInWithPhoneNumber(auth, fullNumber, verifier);
       setConfirmationResult(result);
+      clearRecaptchaVerifier();
       setMode('otp');
     } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: string }).code)
+          : 'auth/phone-error';
+      const message = err instanceof Error ? err.message : String(err);
+      console.error('[AuthWelcomeScreen] Phone signInWithPhoneNumber failed:', {
+        code,
+        message,
+        err,
+      });
+      clearRecaptchaVerifier();
       setError(mapAuthError(err));
-      if (recaptchaVerifierRef.current) {
-        recaptchaVerifierRef.current.clear();
-        recaptchaVerifierRef.current = null;
-      }
     } finally {
       setIsLoading(false);
     }
@@ -303,7 +341,17 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
     setIsLoading(true);
     try {
       await confirmationResult.confirm(code);
+      clearRecaptchaVerifier();
     } catch (err) {
+      const errCode =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: string }).code)
+          : 'auth/otp-verify-error';
+      console.error('[AuthWelcomeScreen] Phone OTP verification failed:', {
+        code: errCode,
+        message: err instanceof Error ? err.message : String(err),
+        err,
+      });
       setError(mapAuthError(err));
       setIsLoading(false);
     }
@@ -529,6 +577,7 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    clearRecaptchaVerifier();
                     setError('');
                     setMode('welcome');
                   }}
@@ -553,9 +602,21 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
                 />
               </div>
               {error && (
-                <p className="text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
-                  {error}
-                </p>
+                <div className="rounded-xl bg-rose-50 dark:bg-rose-500/12 border border-rose-200 dark:border-rose-500/35 p-3 text-xs text-rose-700 dark:text-rose-200 space-y-2">
+                  <p className="leading-relaxed">{error}</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearRecaptchaVerifier();
+                      setMode('welcome');
+                      void handleGoogleSignIn();
+                    }}
+                    className="inline-flex items-center gap-1.5 font-semibold underline text-cyan-700 dark:text-cyan-300 hover:opacity-80 cursor-pointer"
+                  >
+                    <span>Continue with Google instead</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                </div>
               )}
               <button
                 type="submit"
@@ -583,6 +644,8 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    clearRecaptchaVerifier();
+                    setConfirmationResult(null);
                     setError('');
                     setOtpInput('');
                     setMode('phone');
@@ -603,9 +666,22 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
                 autoFocus
               />
               {error && (
-                <p className="text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
-                  {error}
-                </p>
+                <div className="rounded-xl bg-rose-50 dark:bg-rose-500/12 border border-rose-200 dark:border-rose-500/35 p-3 text-xs text-rose-700 dark:text-rose-200 space-y-2">
+                  <p className="leading-relaxed">{error}</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearRecaptchaVerifier();
+                      setConfirmationResult(null);
+                      setMode('welcome');
+                      void handleGoogleSignIn();
+                    }}
+                    className="inline-flex items-center gap-1.5 font-semibold underline text-cyan-700 dark:text-cyan-300 hover:opacity-80 cursor-pointer"
+                  >
+                    <span>Continue with Google instead</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                </div>
               )}
               <button
                 type="submit"
