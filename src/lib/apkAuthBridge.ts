@@ -1,7 +1,13 @@
 import { Capacitor } from '@capacitor/core';
-import { GoogleAuthProvider, signInWithCredential } from 'firebase/auth';
+import {
+  GoogleAuthProvider,
+  signInWithCredential,
+  signInWithPopup,
+  type UserCredential,
+} from 'firebase/auth';
 import { apiUrl } from './apiClient';
-import { auth } from './firebase';
+import { auth, googleProvider, googleWebClientId } from './firebase';
+import type { NativeGoogleAuthBridgePayload } from './androidBridge';
 
 export interface ApkAuthCallbackPayload {
   idToken?: string;
@@ -9,6 +15,10 @@ export interface ApkAuthCallbackPayload {
   nonce?: string;
   error?: string;
 }
+
+export type UnifiedGoogleSignInResult =
+  | { outcome: 'signed_in'; credential: UserCredential; via: 'native_android' | 'web_popup' }
+  | { outcome: 'awaiting_browser_callback' };
 
 const APK_NONCE_STORAGE_KEY = 'amp_apk_auth_nonce_v1';
 const APK_NONCE_TTL_MS = 15 * 60 * 1000;
@@ -149,7 +159,7 @@ export async function launchApkGoogleBrowserSignIn(): Promise<{
   const pingUrl = apiUrl('/api/auth/apk-bridge?ping=1');
   try {
     const ctrl = new AbortController();
-    const timer = window.setTimeout(() => ctrl.abort(), 3000);
+    const timer = window.setTimeout(() => ctrl.abort(), 8000);
     const resp = await fetch(pingUrl, {
       method: 'GET',
       headers: { Accept: 'application/json' },
@@ -222,5 +232,261 @@ export async function launchApkGoogleBrowserSignIn(): Promise<{
       launched: false,
       error: 'Failed to launch Chrome for Google Sign-In.',
     };
+  }
+}
+
+type NativeGooglePickerResult =
+  | { status: 'signed_in'; credential: UserCredential }
+  | { status: 'cancelled'; code: string; error: string }
+  | { status: 'fallback_chrome'; code: string; error: string }
+  | { status: 'error'; code: string; error: string };
+
+async function signInWithNativeAndroidGoogle(
+  webClientId: string
+): Promise<NativeGooglePickerResult> {
+  if (typeof window === 'undefined') {
+    return {
+      status: 'fallback_chrome',
+      code: 'native/unavailable',
+      error: 'Window unavailable.',
+    };
+  }
+
+  const startFn = window.AndroidOSBridge?.startNativeGoogleSignIn;
+  if (typeof startFn !== 'function') {
+    return {
+      status: 'fallback_chrome',
+      code: 'native/bridge-missing',
+      error: 'Native Google account picker is not present in this APK build.',
+    };
+  }
+
+  const payload = await new Promise<NativeGoogleAuthBridgePayload>((resolve) => {
+    let settled = false;
+    let timeoutTimer: number | null = null;
+
+    const cleanup = () => {
+      if (timeoutTimer !== null) {
+        window.clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+      if (window.__onMemoryPassNativeGoogleAuthResult === handlePayload) {
+        delete window.__onMemoryPassNativeGoogleAuthResult;
+      }
+      document.removeEventListener('visibilitychange', checkPendingOnResume);
+      window.removeEventListener('focus', checkPendingOnResume);
+    };
+
+    const finish = (nextPayload: NativeGoogleAuthBridgePayload) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(nextPayload);
+    };
+
+    const handlePayload = (nextPayload: NativeGoogleAuthBridgePayload) => {
+      finish(nextPayload);
+    };
+
+    const checkPendingOnResume = () => {
+      if (document.visibilityState === 'hidden' || settled) return;
+      const consumeFn = window.AndroidOSBridge?.consumePendingNativeGoogleAuthResult;
+      if (typeof consumeFn !== 'function') return;
+      try {
+        const raw = consumeFn();
+        if (raw && raw.trim()) {
+          finish(JSON.parse(raw) as NativeGoogleAuthBridgePayload);
+        }
+      } catch {
+        // Ignore parse failures while native picker is active
+      }
+    };
+
+    window.__onMemoryPassNativeGoogleAuthResult = handlePayload;
+    document.addEventListener('visibilitychange', checkPendingOnResume);
+    window.addEventListener('focus', checkPendingOnResume);
+
+    timeoutTimer = window.setTimeout(() => {
+      finish({
+        ok: false,
+        cancelled: false,
+        fallbackToChrome: false,
+        code: 'auth/network-request-failed',
+        error: 'Android Google account picker timed out. Please try again.',
+      });
+    }, 65_000);
+
+    try {
+      const startRaw = startFn(webClientId);
+      const startParsed = JSON.parse(startRaw) as {
+        started?: boolean;
+        fallbackToChrome?: boolean;
+        error?: string;
+      };
+      if (!startParsed.started) {
+        finish({
+          ok: false,
+          cancelled: false,
+          fallbackToChrome: startParsed.fallbackToChrome !== false,
+          code: 'native/start-failed',
+          error: startParsed.error || 'Could not open Android Google account picker.',
+        });
+      }
+    } catch (err) {
+      finish({
+        ok: false,
+        cancelled: false,
+        fallbackToChrome: true,
+        code: 'native/start-exception',
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Unable to invoke native Android Google account picker.',
+      });
+    }
+  });
+
+  if (payload.cancelled) {
+    return {
+      status: 'cancelled',
+      code: payload.code || 'auth/popup-closed-by-user',
+      error: payload.error || 'Google Sign-In was cancelled before selecting an account.',
+    };
+  }
+
+  if (payload.ok && payload.idToken?.trim()) {
+    const credential = GoogleAuthProvider.credential(payload.idToken.trim());
+    const userCred = await signInWithCredential(auth, credential);
+    return { status: 'signed_in', credential: userCred };
+  }
+
+  if (payload.fallbackToChrome) {
+    return {
+      status: 'fallback_chrome',
+      code: payload.code || 'native/credential-unavailable',
+      error: payload.error || 'Native Google account picker is unavailable for this build.',
+    };
+  }
+
+  return {
+    status: 'error',
+    code: payload.code || 'auth/unknown',
+    error: payload.error || 'Google Sign-In failed.',
+  };
+}
+
+/**
+ * Unified Google Sign-In flow:
+ * - On Capacitor Android APK: opens the native Android Google Account Picker
+ *   (Credential Manager -> GoogleAuthProvider.credential(idToken) -> signInWithCredential),
+ *   and if Play Services Credential Manager isn't configured for this APK's SHA-1 yet,
+ *   falls back to system Chrome account chooser (/api/auth/apk-bridge -> signInWithCredential)
+ *   rather than opening an empty in-app email/password WebView form.
+ * - On Web / Desktop / Mobile Browser: preserves standard Firebase signInWithPopup.
+ */
+export async function performGoogleSignIn(): Promise<UnifiedGoogleSignInResult> {
+  if (isCapacitorNativeApk()) {
+    const nativeRes = await signInWithNativeAndroidGoogle(googleWebClientId);
+    if (nativeRes.status === 'signed_in') {
+      return {
+        outcome: 'signed_in',
+        credential: nativeRes.credential,
+        via: 'native_android',
+      };
+    }
+
+    if (nativeRes.status === 'cancelled') {
+      throw Object.assign(new Error(nativeRes.error), {
+        code: nativeRes.code || 'auth/popup-closed-by-user',
+      });
+    }
+
+    if (nativeRes.status === 'fallback_chrome') {
+      console.warn('[apkAuthBridge] Native Android account picker unavailable, trying Chrome account flow:', {
+        code: nativeRes.code,
+        error: nativeRes.error,
+      });
+      const chromeRes = await launchApkGoogleBrowserSignIn();
+      if (chromeRes.launched) {
+        return { outcome: 'awaiting_browser_callback' };
+      }
+
+      throw Object.assign(
+        new Error(
+          `Native Google account picker unavailable (${nativeRes.error}) and Chrome fallback failed (${chromeRes.error || 'unreachable'}). Add this APK's SHA-1 fingerprint to Firebase Console (practical-starlight-s7cdj) or ensure your backend URL is reachable.`
+        ),
+        { code: nativeRes.code || 'native/credential-unavailable' }
+      );
+    }
+
+    throw Object.assign(new Error(nativeRes.error), {
+      code: nativeRes.code || 'auth/unknown',
+    });
+  }
+
+  // Non-Android / Web browser path: safe Firebase popup sign-in
+  const popupCleanupTasks: Array<() => void> = [];
+  try {
+    const popupPromise = signInWithPopup(auth, googleProvider);
+    const guardedPopupPromise = new Promise<UserCredential>((resolve, reject) => {
+      let settled = false;
+      let closeGraceTimer: number | null = null;
+      let timeoutTimer: number | null = null;
+
+      const cleanup = () => {
+        if (closeGraceTimer !== null) window.clearTimeout(closeGraceTimer);
+        if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
+        window.removeEventListener('amp-oauth-popup-closed', onPopupClosed);
+      };
+      popupCleanupTasks.push(cleanup);
+
+      const onPopupClosed = () => {
+        if (settled) return;
+        if (closeGraceTimer !== null) window.clearTimeout(closeGraceTimer);
+        closeGraceTimer = window.setTimeout(() => {
+          if (settled || auth.currentUser) return;
+          settled = true;
+          cleanup();
+          reject(
+            Object.assign(new Error('Google Sign-In popup was closed before completing.'), {
+              code: 'auth/popup-closed-by-user',
+            })
+          );
+        }, 900);
+      };
+
+      window.addEventListener('amp-oauth-popup-closed', onPopupClosed);
+      timeoutTimer = window.setTimeout(() => {
+        if (settled || auth.currentUser) return;
+        settled = true;
+        cleanup();
+        reject(
+          Object.assign(
+            new Error('Google Sign-In timed out waiting for a response. Please try again.'),
+            { code: 'auth/network-request-failed' }
+          )
+        );
+      }, 90_000);
+
+      popupPromise.then(
+        (cred) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(cred);
+        },
+        (popupErr) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(popupErr);
+        }
+      );
+    });
+
+    const credential = await guardedPopupPromise;
+    return { outcome: 'signed_in', credential, via: 'web_popup' };
+  } finally {
+    popupCleanupTasks.forEach((fn) => fn());
   }
 }

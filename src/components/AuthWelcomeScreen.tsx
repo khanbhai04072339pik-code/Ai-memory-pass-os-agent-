@@ -17,16 +17,15 @@ import {
 import {
   RecaptchaVerifier,
   signInWithPhoneNumber,
-  signInWithPopup,
   type ConfirmationResult,
 } from 'firebase/auth';
-import { auth, googleProvider } from '../lib/firebase';
+import { auth } from '../lib/firebase';
 import {
   clearPendingApkNonce,
   completeApkGoogleCallback,
   consumePendingNativeApkAuthPayload,
   isCapacitorNativeApk,
-  launchApkGoogleBrowserSignIn,
+  performGoogleSignIn,
   type ApkAuthCallbackPayload,
 } from '../lib/apkAuthBridge';
 import type { ThemeMode } from '../lib/theme';
@@ -103,6 +102,9 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
           setError(res.error || 'Google Sign-In inside Chrome did not complete.');
           setAwaitingApkBrowserAuth(false);
           setIsLoading(false);
+        } else {
+          setAwaitingApkBrowserAuth(false);
+          setIsLoading(false);
         }
       } catch (err) {
         if (!active || !isMountedRef.current) return;
@@ -135,14 +137,7 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
         const buffered = consumePendingNativeApkAuthPayload();
         if (buffered) {
           void processApkCallback(buffered);
-          return;
         }
-        window.setTimeout(() => {
-          if (!active || !isMountedRef.current) return;
-          if (!auth.currentUser) {
-            setIsLoading(false);
-          }
-        }, 1200);
       };
       document.addEventListener('visibilitychange', onResumeCheck);
       window.addEventListener('focus', onResumeCheck);
@@ -199,6 +194,9 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
         ? 'Google Sign-In popup cannot open inside this embedded frame. Tap "Open in New Tab" below.'
         : 'This browser environment blocked Google Sign-In popups. Open the app in Chrome or use Phone OTP below.';
     }
+    if (code === 'auth/invalid-credential' || code === 'native/credential-unavailable') {
+      return msg || 'Google Sign-In credential could not be verified. Please tap Continue with Google again or check that this APK SHA-1 fingerprint is added in Firebase Console.';
+    }
     if (code === 'auth/account-exists-with-different-credential') {
       return 'An account already exists with this email using a different sign-in method.';
     }
@@ -241,70 +239,19 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
     if (isLoading) return;
     const attemptId = ++googleAttemptSeqRef.current;
     setError('');
+    setAwaitingApkBrowserAuth(false);
     setIsLoading(true);
 
-    const popupCleanupTasks: Array<() => void> = [];
     try {
-      const popupPromise = signInWithPopup(auth, googleProvider);
-      const guardedPopupPromise = new Promise<Awaited<typeof popupPromise>>((resolve, reject) => {
-        let settled = false;
-        let closeGraceTimer: number | null = null;
-        let timeoutTimer: number | null = null;
-
-        const cleanup = () => {
-          if (closeGraceTimer !== null) window.clearTimeout(closeGraceTimer);
-          if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
-          window.removeEventListener('amp-oauth-popup-closed', onNativePopupClosed);
-        };
-        popupCleanupTasks.push(cleanup);
-
-        const onNativePopupClosed = () => {
-          if (settled) return;
-          if (closeGraceTimer !== null) window.clearTimeout(closeGraceTimer);
-          closeGraceTimer = window.setTimeout(() => {
-            if (settled || auth.currentUser) return;
-            settled = true;
-            cleanup();
-            reject(
-              Object.assign(new Error('Google Sign-In popup was closed before completing.'), {
-                code: 'auth/popup-closed-by-user',
-              })
-            );
-          }, 900);
-        };
-
-        window.addEventListener('amp-oauth-popup-closed', onNativePopupClosed);
-        timeoutTimer = window.setTimeout(() => {
-          if (settled || auth.currentUser) return;
-          settled = true;
-          cleanup();
-          reject(
-            Object.assign(new Error('Google Sign-In timed out waiting for a response. Please try again.'), {
-              code: 'auth/network-request-failed',
-            })
-          );
-        }, 90000);
-
-        popupPromise.then(
-          (cred) => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            resolve(cred);
-          },
-          (popupErr) => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            reject(popupErr);
-          }
-        );
-      });
-
-      await guardedPopupPromise;
-      if (isMountedRef.current && googleAttemptSeqRef.current === attemptId) {
-        setAwaitingApkBrowserAuth(false);
+      const result = await performGoogleSignIn();
+      if (!isMountedRef.current || googleAttemptSeqRef.current !== attemptId) {
+        return;
       }
+      if (result.outcome === 'awaiting_browser_callback') {
+        setAwaitingApkBrowserAuth(true);
+        return;
+      }
+      setAwaitingApkBrowserAuth(false);
     } catch (err) {
       if (!isMountedRef.current || googleAttemptSeqRef.current !== attemptId) {
         return;
@@ -314,38 +261,16 @@ export const AuthWelcomeScreen: React.FC<AuthWelcomeScreenProps> = ({
           ? String((err as { code?: string }).code)
           : 'auth/unknown';
       const message = err instanceof Error ? err.message : String(err);
-      console.error('[AuthWelcomeScreen] Google signInWithPopup failed:', {
+      console.error('[AuthWelcomeScreen] Google Sign-In failed:', {
         code,
         message,
         isNativeApk,
         err,
       });
 
-      if (
-        isNativeApk &&
-        (code === 'auth/popup-blocked' ||
-          code === 'auth/disallowed-useragent' ||
-          code === 'auth/operation-not-supported-in-this-environment' ||
-          code === 'auth/unauthorized-domain')
-      ) {
-        try {
-          const bridgeRes = await launchApkGoogleBrowserSignIn();
-          if (bridgeRes.launched && isMountedRef.current) {
-            setAwaitingApkBrowserAuth(true);
-            return;
-          }
-          console.warn('[AuthWelcomeScreen] External APK Chrome bridge unavailable:', {
-            bridgeError: bridgeRes.error,
-          });
-        } catch (bridgeErr) {
-          console.warn('[AuthWelcomeScreen] External APK Chrome bridge fallback threw:', bridgeErr);
-        }
-      }
-
       setAwaitingApkBrowserAuth(false);
       setError(mapAuthError(err));
     } finally {
-      popupCleanupTasks.forEach((fn) => fn());
       if (isMountedRef.current && googleAttemptSeqRef.current === attemptId) {
         setIsLoading(false);
       }

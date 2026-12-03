@@ -231,17 +231,24 @@ export function buildFallbackUserProfile(
   fbUser: FirebaseUser,
   authProvider: 'google' | 'phone' | 'email'
 ): UserProfile {
-  const displayName = (
+  const resolvedEmail = (
+    fbUser.email ||
+    fbUser.providerData?.find((p) => Boolean(p?.email))?.email ||
+    ''
+  ).trim();
+  const rawName = (
     fbUser.displayName ||
-    fbUser.email?.split('@')[0] ||
+    fbUser.providerData?.find((p) => Boolean(p?.displayName))?.displayName ||
+    resolvedEmail.split('@')[0] ||
     fbUser.phoneNumber ||
     'User'
-  ).slice(0, 120);
+  ).trim();
+  const displayName = (rawName || 'User').slice(0, 120);
 
   return {
     uid: fbUser.uid,
     name: displayName,
-    email: fbUser.email || undefined,
+    email: resolvedEmail || undefined,
     phone: fbUser.phoneNumber || undefined,
     authProvider,
     activePlan: 'free',
@@ -285,16 +292,16 @@ export async function ensureUserProfile(
 
   const attemptSync = async (): Promise<UserProfile> => {
     const snap = await getDoc(userDocRef);
+    const fallback = buildFallbackUserProfile(fbUser, authProvider);
     if (snap.exists()) {
       return mapUserProfileDoc(
         fbUser.uid,
         snap.data() as Record<string, unknown>,
-        fbUser.displayName || 'User',
+        fallback.name,
         authProvider
       );
     }
 
-    const fallback = buildFallbackUserProfile(fbUser, authProvider);
     const payload: Record<string, unknown> = {
       uid: fbUser.uid,
       name: fallback.name,
@@ -313,7 +320,7 @@ export async function ensureUserProfile(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    if (fbUser.email) payload.email = fbUser.email.slice(0, 160);
+    if (fallback.email) payload.email = fallback.email.slice(0, 160);
     if (fbUser.phoneNumber) payload.phone = fbUser.phoneNumber.slice(0, 32);
 
     await setDoc(userDocRef, payload);

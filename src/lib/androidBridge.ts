@@ -25,6 +25,17 @@ export interface NativeAndroidBridgeEvent {
   output?: string;
 }
 
+export interface NativeGoogleAuthBridgePayload {
+  ok?: boolean;
+  cancelled?: boolean;
+  fallbackToChrome?: boolean;
+  idToken?: string;
+  email?: string;
+  displayName?: string;
+  code?: string;
+  error?: string;
+}
+
 export interface NativeAndroidBridgeInterface {
   isNativeBridgeAvailable?: () => boolean;
   isAccessibilityEnabled?: () => boolean;
@@ -46,6 +57,8 @@ export interface NativeAndroidBridgeInterface {
   requestAudioPermission?: () => void;
   openExternalAuthUrl?: (url: string) => string;
   consumePendingApkAuthResult?: () => string;
+  startNativeGoogleSignIn?: (serverClientId: string) => string;
+  consumePendingNativeGoogleAuthResult?: () => string;
 }
 
 declare global {
@@ -58,6 +71,9 @@ declare global {
       nonce?: string;
       error?: string;
     }) => void;
+    __onMemoryPassNativeGoogleAuthResult?: (
+      payload: NativeGoogleAuthBridgePayload
+    ) => void;
   }
 }
 

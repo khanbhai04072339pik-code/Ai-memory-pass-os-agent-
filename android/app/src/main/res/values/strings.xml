@@ -4,5 +4,6 @@
     <string name="title_activity_main">AI Memory Pass</string>
     <string name="package_name">com.aimemorypass.agent</string>
     <string name="custom_url_scheme">com.aimemorypass.agent</string>
+    <string name="default_web_client_id" translatable="false">154679475947-si6k7trgrl30oqpfp2bq04pn2pso2dsf.apps.googleusercontent.com</string>
     <string name="accessibility_service_description">Allows AI Memory Pass to read screen nodes, type searches, and tap buttons inside user-approved apps while stopping strictly before payment.</string>
 </resources>

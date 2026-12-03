@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, onIdTokenChanged, signInWithPopup, signOut } from 'firebase/auth';
+import { onAuthStateChanged, onIdTokenChanged, signOut } from 'firebase/auth';
 import { AlertTriangle, Ban, Loader2, LogOut, RefreshCw } from 'lucide-react';
 import { AuthWelcomeScreen } from './components/AuthWelcomeScreen';
 import { TopBar } from './components/TopBar';
@@ -28,8 +28,7 @@ import { MoreHubView } from './components/MoreHubView';
 import { RobotMascot } from './components/RobotMascot';
 import { UNIVERSAL_APP_REGISTRY } from './lib/appRegistry';
 import {
-  isCapacitorNativeApk,
-  launchApkGoogleBrowserSignIn,
+  performGoogleSignIn,
 } from './lib/apkAuthBridge';
 import {
   DEFAULT_APP_MASTER_SWITCHES,
@@ -45,7 +44,7 @@ import {
 } from './lib/adminConfig';
 import { DEFAULT_VOICE_ID } from './lib/voiceRegistry';
 import { apiUrl, fetchWithFirebaseAuth, safeParseJsonResponse } from './lib/apiClient';
-import { auth, googleProvider } from './lib/firebase';
+import { auth } from './lib/firebase';
 import {
   buildDefaultPermissions,
   executeAndroidOSAction,
@@ -338,6 +337,27 @@ export default function App() {
     setPendingCheckout(null);
   };
 
+  // Helper to ensure post-login sync steps never stall the Dashboard transition on slow mobile networks
+  const withAuthStepTimeout = async <T,>(
+    promise: Promise<T>,
+    timeoutMs: number,
+    timeoutMessage: string
+  ): Promise<T> => {
+    let timerId: number | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timerId = window.setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timerId !== undefined) {
+        window.clearTimeout(timerId);
+      }
+    }
+  };
+
   // Firebase Auth listener with exclusive Super-Admin lock & strict UID-change reset
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
@@ -371,7 +391,11 @@ export default function App() {
         (!activeFbUser.emailVerified || !activeFbUser.email)
       ) {
         try {
-          await activeFbUser.reload();
+          await withAuthStepTimeout(
+            activeFbUser.reload(),
+            2500,
+            'User reload timed out'
+          );
           if (authTransitionSeqRef.current !== seq) return;
           if (auth.currentUser && auth.currentUser.uid === fbUser.uid) {
             activeFbUser = auth.currentUser;
@@ -386,16 +410,21 @@ export default function App() {
         activeFbUser.providerData?.find((p) => Boolean(p?.email))?.email ||
         null;
 
-      const adminRole = await resolveUserAdminRole(
-        resolvedEmail,
-        activeFbUser.emailVerified
-      );
+      const adminRole = await withAuthStepTimeout(
+        resolveUserAdminRole(resolvedEmail, activeFbUser.emailVerified),
+        2500,
+        'Admin role lookup timed out'
+      ).catch(() => null);
       if (authTransitionSeqRef.current !== seq || auth.currentUser?.uid !== activeFbUser.uid) {
         return;
       }
       if (adminRole) {
         try {
-          await activeFbUser.getIdToken(true);
+          await withAuthStepTimeout(
+            activeFbUser.getIdToken(true),
+            2500,
+            'Token refresh timed out'
+          );
         } catch {
           // Token refresh failure shouldn't block local mount
         }
@@ -424,7 +453,11 @@ export default function App() {
 
       try {
         setProfileLoadError(null);
-        const profile = await ensureUserProfile(activeFbUser, authProvider);
+        const profile = await withAuthStepTimeout(
+          ensureUserProfile(activeFbUser, authProvider),
+          4500,
+          'Cloud Firestore sync timed out; continuing to Dashboard while retrying in background.'
+        );
         if (authTransitionSeqRef.current !== seq || auth.currentUser?.uid !== activeFbUser.uid) {
           return;
         }
@@ -1186,7 +1219,11 @@ export default function App() {
           ? 'email'
           : 'google';
     try {
-      const profile = await ensureUserProfile(fbUser, authProvider);
+      const profile = await withAuthStepTimeout(
+        ensureUserProfile(fbUser, authProvider),
+        6000,
+        'Cloud Firestore sync timed out. Retrying automatically.'
+      );
       if (auth.currentUser?.uid !== fbUser.uid) return;
       setUserProfile(profile);
       setProfileLoadError(null);
@@ -1220,41 +1257,12 @@ export default function App() {
     }
     const prevUid = userProfile?.uid || auth.currentUser?.uid || null;
     try {
-      let closeSignalTimer: number | undefined;
-      let timeoutTimer: number | undefined;
-      let popupClosedListener: (() => void) | undefined;
-
-      const cred = await Promise.race([
-        signInWithPopup(auth, googleProvider),
-        new Promise<never>((_, reject) => {
-          timeoutTimer = window.setTimeout(() => {
-            reject(
-              Object.assign(new Error('Google sign-in timed out.'), {
-                code: 'auth/popup-closed-by-user',
-              })
-            );
-          }, 90_000);
-          popupClosedListener = () => {
-            if (closeSignalTimer !== undefined) window.clearTimeout(closeSignalTimer);
-            closeSignalTimer = window.setTimeout(() => {
-              reject(
-                Object.assign(new Error('Sign-in popup closed.'), {
-                  code: 'auth/popup-closed-by-user',
-                })
-              );
-            }, 900);
-          };
-          window.addEventListener('amp-oauth-popup-closed', popupClosedListener);
-        }),
-      ]).finally(() => {
-        if (timeoutTimer !== undefined) window.clearTimeout(timeoutTimer);
-        if (closeSignalTimer !== undefined) window.clearTimeout(closeSignalTimer);
-        if (popupClosedListener) {
-          window.removeEventListener('amp-oauth-popup-closed', popupClosedListener);
-        }
-      });
-
-      if (cred.user?.uid && cred.user.uid !== prevUid) {
+      const result = await performGoogleSignIn();
+      if (result.outcome === 'awaiting_browser_callback') {
+        await handleSignOut();
+        return;
+      }
+      if (result.credential.user?.uid && result.credential.user.uid !== prevUid) {
         resetUserWorkspaceState();
       }
     } catch (err) {
@@ -1263,28 +1271,12 @@ export default function App() {
           ? String((err as { code?: string }).code)
           : 'auth/unknown';
       const message = err instanceof Error ? err.message : String(err);
-      console.error('[App] Google switch-account signInWithPopup failed:', { code, message, err });
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        return;
-      }
+      console.error('[App] Google switch-account failed:', { code, message, err });
       if (
-        isCapacitorNativeApk() &&
-        (code === 'auth/popup-blocked' ||
-          code === 'auth/disallowed-useragent' ||
-          code === 'auth/operation-not-supported-in-this-environment' ||
-          code === 'auth/unauthorized-domain')
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        code.startsWith('native/')
       ) {
-        await handleSignOut();
-        try {
-          const res = await launchApkGoogleBrowserSignIn();
-          if (!res.launched) {
-            console.error('[App] Native APK switch account Chrome bridge unavailable:', {
-              error: res.error,
-            });
-          }
-        } catch (bridgeErr) {
-          console.error('[App] Native APK switch account error:', bridgeErr);
-        }
         return;
       }
       setAdminSession(null);

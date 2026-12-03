@@ -1,5 +1,6 @@
 package com.aimemorypass.agent
 
+import android.app.Activity
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.app.role.RoleManager
@@ -9,10 +10,25 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.CancellationSignal
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import androidx.core.content.ContextCompat
+import androidx.credentials.CredentialManager
+import androidx.credentials.CredentialManagerCallback
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.GetCredentialResponse
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialInterruptedException
+import androidx.credentials.exceptions.NoCredentialException
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.lang.ref.WeakReference
@@ -25,6 +41,8 @@ class AndroidOSBridge(private val context: Context) {
     private var bridgeTts: TextToSpeech? = null
     @Volatile
     private var bridgeTtsReady = false
+    @Volatile
+    private var activeGoogleSignInCancellation: CancellationSignal? = null
 
     companion object {
         @Volatile
@@ -33,8 +51,23 @@ class AndroidOSBridge(private val context: Context) {
         @Volatile
         private var pendingApkAuthResultJson: String? = null
 
+        @Volatile
+        private var pendingNativeGoogleResultJson: String? = null
+
         fun attachWebView(webView: WebView) {
             webViewRef = WeakReference(webView)
+        }
+
+        fun dispatchNativeGoogleAuthResult(json: String) {
+            pendingNativeGoogleResultJson = json
+            val wv = webViewRef?.get() ?: return
+            val escaped = JSONObject.quote(json)
+            wv.post {
+                wv.evaluateJavascript(
+                    "if (window.__onMemoryPassNativeGoogleAuthResult) { window.AndroidOSBridge && window.AndroidOSBridge.consumePendingNativeGoogleAuthResult && window.AndroidOSBridge.consumePendingNativeGoogleAuthResult(); window.__onMemoryPassNativeGoogleAuthResult(JSON.parse($escaped)); }",
+                    null
+                )
+            }
         }
 
         fun dispatchApkAuthCallback(uri: Uri?) {
@@ -289,6 +322,198 @@ class AndroidOSBridge(private val context: Context) {
         val current = pendingApkAuthResultJson
         pendingApkAuthResultJson = null
         return current ?: ""
+    }
+
+    @JavascriptInterface
+    fun consumePendingNativeGoogleAuthResult(): String {
+        val current = pendingNativeGoogleResultJson
+        pendingNativeGoogleResultJson = null
+        return current ?: ""
+    }
+
+    @JavascriptInterface
+    fun startNativeGoogleSignIn(serverClientId: String): String {
+        val activity = context as? Activity
+            ?: return JSONObject().apply {
+                put("started", false)
+                put("fallbackToChrome", true)
+                put("error", "Native Activity context unavailable.")
+            }.toString()
+        if (activity.isFinishing || activity.isDestroyed) {
+            return JSONObject().apply {
+                put("started", false)
+                put("fallbackToChrome", true)
+                put("error", "Activity is closing.")
+            }.toString()
+        }
+
+        val resolvedClientId = serverClientId.trim().ifBlank {
+            try {
+                context.getString(R.string.default_web_client_id).trim()
+            } catch (_: Exception) {
+                ""
+            }
+        }
+        if (resolvedClientId.isBlank()) {
+            return JSONObject().apply {
+                put("started", false)
+                put("fallbackToChrome", true)
+                put("error", "Google Web Client ID is missing.")
+            }.toString()
+        }
+
+        pendingNativeGoogleResultJson = null
+        activity.runOnUiThread {
+            launchCredentialManagerSignIn(
+                activity = activity,
+                webClientId = resolvedClientId,
+                useExplicitSignInOption = true
+            )
+        }
+        return JSONObject().apply {
+            put("started", true)
+        }.toString()
+    }
+
+    private fun launchCredentialManagerSignIn(
+        activity: Activity,
+        webClientId: String,
+        useExplicitSignInOption: Boolean
+    ) {
+        try {
+            val credentialManager = CredentialManager.create(activity)
+            val option = if (useExplicitSignInOption) {
+                GetSignInWithGoogleOption.Builder(webClientId).build()
+            } else {
+                GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setServerClientId(webClientId)
+                    .setAutoSelectEnabled(false)
+                    .build()
+            }
+            val request = GetCredentialRequest.Builder()
+                .addCredentialOption(option)
+                .build()
+
+            try {
+                activeGoogleSignInCancellation?.cancel()
+            } catch (_: Exception) {
+            }
+            val cancellationSignal = CancellationSignal()
+            activeGoogleSignInCancellation = cancellationSignal
+
+            credentialManager.getCredentialAsync(
+                activity,
+                request,
+                cancellationSignal,
+                ContextCompat.getMainExecutor(activity),
+                object : CredentialManagerCallback<GetCredentialResponse, GetCredentialException> {
+                    override fun onResult(result: GetCredentialResponse) {
+                        val credential = result.credential
+                        if (credential is CustomCredential &&
+                            credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+                        ) {
+                            try {
+                                val googleCred = GoogleIdTokenCredential.createFrom(credential.data)
+                                val idToken = googleCred.idToken.trim()
+                                if (idToken.isBlank()) {
+                                    dispatchNativeGoogleAuthResult(
+                                        JSONObject().apply {
+                                            put("ok", false)
+                                            put("cancelled", false)
+                                            put("fallbackToChrome", true)
+                                            put("code", "auth/invalid-credential")
+                                            put("error", "Google account picker returned an empty ID token.")
+                                        }.toString()
+                                    )
+                                    return
+                                }
+                                dispatchNativeGoogleAuthResult(
+                                    JSONObject().apply {
+                                        put("ok", true)
+                                        put("idToken", idToken)
+                                        put("email", googleCred.id)
+                                        put("displayName", googleCred.displayName ?: "")
+                                    }.toString()
+                                )
+                            } catch (parseErr: GoogleIdTokenParsingException) {
+                                dispatchNativeGoogleAuthResult(
+                                    JSONObject().apply {
+                                        put("ok", false)
+                                        put("cancelled", false)
+                                        put("fallbackToChrome", true)
+                                        put("code", "auth/invalid-credential")
+                                        put("error", parseErr.message ?: "Failed to parse Google ID token.")
+                                    }.toString()
+                                )
+                            }
+                        } else {
+                            dispatchNativeGoogleAuthResult(
+                                JSONObject().apply {
+                                    put("ok", false)
+                                    put("cancelled", false)
+                                    put("fallbackToChrome", true)
+                                    put("code", "auth/invalid-credential")
+                                    put("error", "Unexpected credential type returned by Google account picker.")
+                                }.toString()
+                            )
+                        }
+                    }
+
+                    override fun onError(e: GetCredentialException) {
+                        if (e is GetCredentialCancellationException) {
+                            dispatchNativeGoogleAuthResult(
+                                JSONObject().apply {
+                                    put("ok", false)
+                                    put("cancelled", true)
+                                    put("code", "auth/popup-closed-by-user")
+                                    put("error", "Google Sign-In was cancelled before selecting an account.")
+                                }.toString()
+                            )
+                            return
+                        }
+                        if (e is GetCredentialInterruptedException) {
+                            dispatchNativeGoogleAuthResult(
+                                JSONObject().apply {
+                                    put("ok", false)
+                                    put("cancelled", true)
+                                    put("code", "auth/cancelled-popup-request")
+                                    put("error", e.message ?: "Google Sign-In was interrupted. Please try again.")
+                                }.toString()
+                            )
+                            return
+                        }
+                        if (useExplicitSignInOption && e is NoCredentialException) {
+                            launchCredentialManagerSignIn(
+                                activity = activity,
+                                webClientId = webClientId,
+                                useExplicitSignInOption = false
+                            )
+                            return
+                        }
+                        dispatchNativeGoogleAuthResult(
+                            JSONObject().apply {
+                                put("ok", false)
+                                put("cancelled", false)
+                                put("fallbackToChrome", true)
+                                put("code", "native/credential-unavailable")
+                                put("error", e.message ?: e.type)
+                            }.toString()
+                        )
+                    }
+                }
+            )
+        } catch (err: Exception) {
+            dispatchNativeGoogleAuthResult(
+                JSONObject().apply {
+                    put("ok", false)
+                    put("cancelled", false)
+                    put("fallbackToChrome", true)
+                    put("code", "native/credential-exception")
+                    put("error", err.message ?: "Unable to launch Android Google account picker.")
+                }.toString()
+            )
+        }
     }
 
     @JavascriptInterface

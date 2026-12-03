@@ -124,6 +124,8 @@ jobs:
           ./gradlew assembleDebug --no-daemon --stacktrace
           test -f app/build/outputs/apk/debug/app-debug.apk
           ls -lh app/build/outputs/apk/debug/app-debug.apk
+          echo "=== Debug APK Signing Certificate (for Firebase Console SHA-1 / SHA-256) ==="
+          keytool -printcert -jarfile app/build/outputs/apk/debug/app-debug.apk || true
 
       - name: Upload AI Memory Pass APK
         uses: actions/upload-artifact@v4

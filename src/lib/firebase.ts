@@ -6,6 +6,7 @@ import defaultFirebaseConfig from '../../firebase-applet-config.json';
 
 interface AppletFirebaseConfig extends FirebaseOptions {
   firestoreDatabaseId?: string;
+  oAuthClientId?: string;
 }
 
 function resolveFirebaseConfig(): AppletFirebaseConfig {
@@ -21,6 +22,11 @@ function resolveFirebaseConfig(): AppletFirebaseConfig {
 }
 
 export const firebaseConfig = resolveFirebaseConfig();
+export const googleWebClientId = String(
+  firebaseConfig.oAuthClientId ||
+    import.meta.env.VITE_GOOGLE_WEB_CLIENT_ID ||
+    '154679475947-si6k7trgrl30oqpfp2bq04pn2pso2dsf.apps.googleusercontent.com'
+).trim();
 export const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const db = firebaseConfig.firestoreDatabaseId
