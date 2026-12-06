@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "154679475947",
+    "project_id": "practical-starlight-s7cdj",
+    "storage_bucket": "practical-starlight-s7cdj.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:154679475947:android:684b4c5c73cb9d9cff08ae",
+        "android_client_info": {
+          "package_name": "com.aimemorypass.agent"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "154679475947-si6k7trgrl30oqpfp2bq04pn2pso2dsf.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA5yNt5M8cl7Z15DxVvOldndSD1lBizVJA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "154679475947-si6k7trgrl30oqpfp2bq04pn2pso2dsf.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
