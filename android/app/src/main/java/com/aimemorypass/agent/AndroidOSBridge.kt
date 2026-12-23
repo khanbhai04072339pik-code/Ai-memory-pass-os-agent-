@@ -556,68 +556,6 @@ class AndroidOSBridge(private val context: Context) {
     }
 
     @JavascriptInterface
-    fun launchUpiPayment(upiUri: String, targetPackage: String): String {
-        return try {
-            val cleanUri = upiUri.trim()
-            if (!cleanUri.startsWith("upi://pay", ignoreCase = true)) {
-                return JSONObject().apply {
-                    put("ok", false)
-                    put("error", "Invalid UPI payment link.")
-                }.toString()
-            }
-
-            val parsedUri = Uri.parse(cleanUri)
-            val cleanPackage = targetPackage.trim()
-            val pm = context.packageManager
-
-            if (cleanPackage.isNotBlank()) {
-                val appIntent = Intent(Intent.ACTION_VIEW, parsedUri).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    setPackage(cleanPackage)
-                }
-                if (appIntent.resolveActivity(pm) != null) {
-                    context.startActivity(appIntent)
-                    return JSONObject().apply {
-                        put("ok", true)
-                        put("channel", "android_upi_package")
-                        put("packageName", cleanPackage)
-                    }.toString()
-                }
-                return JSONObject().apply {
-                    put("ok", false)
-                    put("notInstalled", true)
-                    put("error", "Selected UPI app ($cleanPackage) is not installed. Try another UPI app or Choose App.")
-                }.toString()
-            }
-
-            val baseIntent = Intent(Intent.ACTION_VIEW, parsedUri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            if (baseIntent.resolveActivity(pm) == null) {
-                return JSONObject().apply {
-                    put("ok", false)
-                    put("noUpiApp", true)
-                    put("error", "No compatible UPI app found on this device. Scan the QR code or copy the UPI ID.")
-                }.toString()
-            }
-
-            val chooserIntent = Intent.createChooser(baseIntent, "Pay with UPI").apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(chooserIntent)
-            JSONObject().apply {
-                put("ok", true)
-                put("channel", "android_upi_chooser")
-            }.toString()
-        } catch (e: Exception) {
-            JSONObject().apply {
-                put("ok", false)
-                put("error", e.message ?: "Unable to launch UPI app.")
-            }.toString()
-        }
-    }
-
-    @JavascriptInterface
     fun scheduleVoiceAlarm(payloadJson: String) {
         try {
             val data = JSONObject(payloadJson)
@@ -670,6 +608,65 @@ class AndroidOSBridge(private val context: Context) {
         }
     }
 
+    private fun isPackageInstalled(packageName: String): Boolean {
+        if (packageName.isBlank()) return false
+        return try {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(packageName, 0)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun tryStartActivitySafely(intent: Intent): Boolean {
+        return try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun openUrlInChromeOrBrowser(rawUrl: String): String? {
+        val cleanUrl = rawUrl.trim().ifBlank { "https://www.google.com" }
+        val parsedUri = Uri.parse(cleanUrl)
+        val browserCandidates = listOf(
+            "com.android.chrome",
+            "com.chrome.beta",
+            "com.sec.android.app.sbrowser",
+            "com.vivo.browser",
+            "com.heytap.browser",
+            "com.mi.globalbrowser",
+            "org.mozilla.firefox",
+            "com.microsoft.emmx",
+            "com.opera.browser"
+        )
+
+        for (browserPkg in browserCandidates) {
+            if (!isPackageInstalled(browserPkg)) continue
+            val browserIntent = Intent(Intent.ACTION_VIEW, parsedUri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                setPackage(browserPkg)
+            }
+            if (tryStartActivitySafely(browserIntent)) {
+                return browserPkg
+            }
+        }
+
+        val defaultBrowserIntent = Intent(Intent.ACTION_VIEW, parsedUri).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return if (tryStartActivitySafely(defaultBrowserIntent)) {
+            "com.android.chrome"
+        } else {
+            null
+        }
+    }
+
     @JavascriptInterface
     fun executeAction(payloadJson: String): String {
         return try {
@@ -703,57 +700,116 @@ class AndroidOSBridge(private val context: Context) {
                 copyToClipboard(payload)
             }
 
-            // 3-Layer API-Free Dispatch Cascade:
-            // 1) Native App URI Scheme (zomato://, olacabs://, whatsapp://send, upi://pay) scoped to package
-            // 2) Universal HTTPS Link scoped to target package if installed
-            // 3) Direct Package Launch Intent (so Accessibility Service navigates from home screen)
-            // 4) Browser Web Fallback URL (if target app is not installed)
-            var launched = false
-            val candidateUris = listOf(nativeUriScheme, uriScheme)
-                .map { it.trim() }
-                .filter { it.isNotBlank() }
-                .distinct()
+            val pm = context.packageManager
+            val searchFallbackQuery = listOf(appName, payload).filter { it.isNotBlank() }.joinToString(" ").trim()
+            val resolvedWebUrl = webFallbackUrl.trim().ifBlank {
+                if (searchFallbackQuery.isNotBlank()) {
+                    "https://www.google.com/search?q=${Uri.encode(searchFallbackQuery)}"
+                } else {
+                    "https://www.google.com"
+                }
+            }
 
-            for (candidate in candidateUris) {
-                val isWebUrl = candidate.startsWith("http://") || candidate.startsWith("https://")
-                val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(candidate)).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    if (packageName.isNotBlank() && (!isWebUrl || packageName != "com.android.chrome")) {
+            val isChromeTarget =
+                packageName == "com.android.chrome" ||
+                    appName.equals("Chrome", ignoreCase = true) ||
+                    appName.equals("Lovable", ignoreCase = true)
+            val appInstalled =
+                !isChromeTarget &&
+                    packageName.isNotBlank() &&
+                    isPackageInstalled(packageName)
+
+            // 3-Layer API-Free Dispatch Cascade:
+            // 1) If target app IS installed: try native deep-link URI -> LAUNCHER activity -> web fallback
+            // 2) If target app is NOT installed (or is Chrome/Lovable): directly open webFallbackUrl in Google Chrome
+            var launched = false
+            var openedInChrome = false
+            var effectiveBrowserPkg = ""
+
+            if (appInstalled) {
+                val candidateUris = listOf(nativeUriScheme, uriScheme)
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+
+                for (candidate in candidateUris) {
+                    val parsedCandidate = Uri.parse(candidate)
+                    val scopedIntent = Intent(Intent.ACTION_VIEW, parsedCandidate).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         setPackage(packageName)
                     }
+                    if (scopedIntent.resolveActivity(pm) != null && tryStartActivitySafely(scopedIntent)) {
+                        launched = true
+                        break
+                    }
+                    val schemeLower = parsedCandidate.scheme?.lowercase().orEmpty()
+                    if (schemeLower in setOf("upi", "tez", "phonepe", "paytmmp", "credpay", "bhim", "whatsapp", "mailto", "geo")) {
+                        val genericSchemeIntent = Intent(Intent.ACTION_VIEW, parsedCandidate).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        if (genericSchemeIntent.resolveActivity(pm) != null && tryStartActivitySafely(genericSchemeIntent)) {
+                            launched = true
+                            break
+                        }
+                    }
                 }
-                if (viewIntent.resolveActivity(context.packageManager) != null) {
-                    context.startActivity(viewIntent)
-                    launched = true
-                    break
+
+                if (!launched) {
+                    val launchIntent = pm.getLaunchIntentForPackage(packageName)?.apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    if (launchIntent != null && tryStartActivitySafely(launchIntent)) {
+                        launched = true
+                    }
+                }
+
+                if (!launched) {
+                    val launcherQueryIntent = Intent(Intent.ACTION_MAIN).apply {
+                        addCategory(Intent.CATEGORY_LAUNCHER)
+                        setPackage(packageName)
+                    }
+                    @Suppress("DEPRECATION")
+                    val resolvedList = pm.queryIntentActivities(launcherQueryIntent, 0)
+                    val activityInfo = resolvedList.firstOrNull()?.activityInfo
+                    if (activityInfo != null) {
+                        val explicitLaunch = Intent(Intent.ACTION_MAIN).apply {
+                            addCategory(Intent.CATEGORY_LAUNCHER)
+                            setClassName(activityInfo.packageName, activityInfo.name)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        if (tryStartActivitySafely(explicitLaunch)) {
+                            launched = true
+                        }
+                    }
                 }
             }
 
-            if (!launched && packageName.isNotBlank()) {
-                val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)?.apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                if (launchIntent != null) {
-                    context.startActivity(launchIntent)
+            if (!launched) {
+                val browserUsed = openUrlInChromeOrBrowser(resolvedWebUrl)
+                if (browserUsed != null) {
                     launched = true
-                }
-            }
-
-            if (!launched && webFallbackUrl.isNotBlank()) {
-                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(webFallbackUrl)).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                if (browserIntent.resolveActivity(context.packageManager) != null) {
-                    context.startActivity(browserIntent)
-                    launched = true
+                    openedInChrome = !isChromeTarget
+                    effectiveBrowserPkg = browserUsed
                 }
             }
 
             if (!launched) {
                 return JSONObject().apply {
                     put("ok", false)
-                    put("error", "$appName ($packageName) is not installed and no web fallback URL is available.")
+                    put("error", "$appName ($packageName) could not be launched and no browser was found to open $resolvedWebUrl.")
                 }.toString()
+            }
+
+            val workflowTargetPackage = if (effectiveBrowserPkg.isNotBlank()) {
+                effectiveBrowserPkg
+            } else {
+                packageName
+            }
+            val workflowActionType = if (openedInChrome && !isChromeTarget) {
+                // Avoid overwriting Chrome's address bar when falling back to a website
+                "open_and_voice_assist"
+            } else {
+                actionType
             }
 
             val service = MemoryPassAccessibilityService.instance
@@ -761,24 +817,26 @@ class AndroidOSBridge(private val context: Context) {
                 service.startWorkflow(
                     AutonomousWorkflow(
                         actionId = actionId,
-                        appName = appName.ifBlank { packageName },
-                        targetPackage = packageName,
-                        payloadText = payload,
-                        autoSubmit = autoSubmit,
+                        appName = if (openedInChrome) "$appName (Chrome)" else appName.ifBlank { packageName },
+                        targetPackage = workflowTargetPackage,
+                        payloadText = if (openedInChrome && !isChromeTarget) "" else payload,
+                        autoSubmit = if (openedInChrome && !isChromeTarget) false else autoSubmit,
                         stopBeforePayment = stopBeforePayment,
                         shouldScrollFirst = shouldScrollFirst,
                         buttonCandidates = buttonCandidates,
                         returnResultToApp = returnResult,
                         hostPackage = context.packageName,
                         voiceLanguage = voiceLanguage,
-                        actionType = actionType
+                        actionType = workflowActionType
                     )
                 )
             }
 
             JSONObject().apply {
                 put("ok", true)
-                put("packageName", packageName)
+                put("packageName", workflowTargetPackage)
+                put("openedInChrome", openedInChrome)
+                put("launchedUrl", if (openedInChrome || isChromeTarget) resolvedWebUrl else nativeUriScheme.ifBlank { resolvedWebUrl })
                 put("accessibilityActive", service != null)
             }.toString()
         } catch (e: Exception) {

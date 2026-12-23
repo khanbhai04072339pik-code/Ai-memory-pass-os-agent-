@@ -15,8 +15,8 @@ import {
   PERMANENT_PLAN_PRICES_INR,
 } from '../../lib/plans';
 import type {
-  PaymentVerificationRequest,
   PlanTier,
+  RazorpayOrderRecord,
   SystemHealthReport,
   UserProfile,
   UserSessionEntry,
@@ -24,7 +24,7 @@ import type {
 
 interface ReportsAnalyticsPageProps {
   users: UserProfile[];
-  payments: PaymentVerificationRequest[];
+  payments: RazorpayOrderRecord[];
   sessions: UserSessionEntry[];
   healthReport: SystemHealthReport | null;
   todayIstKey: string;
@@ -98,11 +98,15 @@ export const ReportsAnalyticsPage: React.FC<ReportsAnalyticsPageProps> = ({
       (s) => s && s.status !== 'terminated' && now - (s.lastActiveAt || 0) <= 15 * 60 * 1000
     ).length;
 
-    const approvedPayments = safePayments.filter((p) => p?.status === 'approved');
-    const pendingPayments = safePayments.filter((p) => p?.status === 'pending');
-    const rejectedPayments = safePayments.filter((p) => p?.status === 'rejected');
-    const approvedRevenueInr = approvedPayments.reduce(
-      (sum, p) => sum + (Number(p.amountInr) || 0),
+    const paidOrders = safePayments.filter((p) => p?.status === 'paid');
+    const pendingOrders = safePayments.filter(
+      (p) => p?.status === 'created' || p?.status === 'attempted'
+    );
+    const failedOrders = safePayments.filter(
+      (p) => p?.status === 'failed' || p?.status === 'cancelled'
+    );
+    const approvedRevenueInr = paidOrders.reduce(
+      (sum, p) => sum + (Number(p.finalAmountInr) || 0),
       0
     );
 
@@ -129,9 +133,9 @@ export const ReportsAnalyticsPage: React.FC<ReportsAnalyticsPageProps> = ({
       totalTokensUsed,
       dailyTokensToday,
       estimatedCostInr,
-      approvedPaymentsCount: approvedPayments.length,
-      pendingPaymentsCount: pendingPayments.length,
-      rejectedPaymentsCount: rejectedPayments.length,
+      approvedPaymentsCount: paidOrders.length,
+      pendingPaymentsCount: pendingOrders.length,
+      rejectedPaymentsCount: failedOrders.length,
       approvedRevenueInr,
       apiRequests,
       apiErrors,
@@ -155,25 +159,25 @@ export const ReportsAnalyticsPage: React.FC<ReportsAnalyticsPageProps> = ({
           <button
             type="button"
             onClick={onExportUsersCsv}
-            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#101318] border border-slate-200 dark:border-white/10 text-xs font-medium text-slate-700 dark:text-[#E5E7EB] hover:bg-slate-50 dark:hover:bg-white/[0.04] flex items-center gap-1.5 cursor-pointer"
+            className="min-h-[38px] px-3.5 py-1.5 rounded-xl cosmic-card text-xs font-medium text-slate-700 dark:text-[#E5E7EB] hover:border-blue-500/40 dark:hover:border-sky-400/40 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-3.5 h-3.5 text-blue-600 dark:text-sky-400" />
             <span>Users CSV</span>
           </button>
           <button
             type="button"
             onClick={onExportPaymentsCsv}
-            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#101318] border border-slate-200 dark:border-white/10 text-xs font-medium text-slate-700 dark:text-[#E5E7EB] hover:bg-slate-50 dark:hover:bg-white/[0.04] flex items-center gap-1.5 cursor-pointer"
+            className="min-h-[38px] px-3.5 py-1.5 rounded-xl cosmic-card text-xs font-medium text-slate-700 dark:text-[#E5E7EB] hover:border-blue-500/40 dark:hover:border-sky-400/40 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             <span>Payments CSV</span>
           </button>
           <button
             type="button"
             onClick={onExportTokensCsv}
-            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#101318] border border-slate-200 dark:border-white/10 text-xs font-medium text-slate-700 dark:text-[#E5E7EB] hover:bg-slate-50 dark:hover:bg-white/[0.04] flex items-center gap-1.5 cursor-pointer"
+            className="min-h-[38px] px-3.5 py-1.5 rounded-xl cosmic-card text-xs font-medium text-slate-700 dark:text-[#E5E7EB] hover:border-blue-500/40 dark:hover:border-sky-400/40 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
             <span>AI Usage CSV</span>
           </button>
         </div>
@@ -181,7 +185,7 @@ export const ReportsAnalyticsPage: React.FC<ReportsAnalyticsPageProps> = ({
 
       {/* Primary KPI Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-2xl bg-white dark:bg-[#101318] border border-slate-200 dark:border-white/[0.08] p-4">
+        <div className="cosmic-card rounded-2xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-[#9CA3AF]">
             <span>Registered Users</span>
             <Users className="w-4 h-4 text-sky-500" />
@@ -194,20 +198,20 @@ export const ReportsAnalyticsPage: React.FC<ReportsAnalyticsPageProps> = ({
           </p>
         </div>
 
-        <div className="rounded-2xl bg-white dark:bg-[#101318] border border-slate-200 dark:border-white/[0.08] p-4">
+        <div className="cosmic-card rounded-2xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-[#9CA3AF]">
-            <span>Verified UPI Revenue</span>
+            <span>Verified Razorpay Revenue</span>
             <IndianRupee className="w-4 h-4 text-emerald-500" />
           </div>
           <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-[#F4F5F7] mt-2">
             ₹{analytics.approvedRevenueInr.toLocaleString('en-IN')}
           </p>
           <p className="text-[11px] text-slate-500 dark:text-[#9CA3AF] mt-1 font-mono tabular-nums">
-            {analytics.approvedPaymentsCount} approved · {analytics.pendingPaymentsCount} pending
+            {analytics.approvedPaymentsCount} paid · {analytics.pendingPaymentsCount} open
           </p>
         </div>
 
-        <div className="rounded-2xl bg-white dark:bg-[#101318] border border-slate-200 dark:border-white/[0.08] p-4">
+        <div className="cosmic-card rounded-2xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-[#9CA3AF]">
             <span>AI Messages (IST)</span>
             <MessageSquare className="w-4 h-4 text-amber-500" />
@@ -221,7 +225,7 @@ export const ReportsAnalyticsPage: React.FC<ReportsAnalyticsPageProps> = ({
           </p>
         </div>
 
-        <div className="rounded-2xl bg-white dark:bg-[#101318] border border-slate-200 dark:border-white/[0.08] p-4">
+        <div className="cosmic-card rounded-2xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-[#9CA3AF]">
             <span>Gemini API Requests</span>
             <Activity className="w-4 h-4 text-violet-500" />
@@ -241,7 +245,7 @@ export const ReportsAnalyticsPage: React.FC<ReportsAnalyticsPageProps> = ({
 
       {/* Plan Distribution & Payment Breakdown */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div className="rounded-2xl bg-white dark:bg-[#101318] border border-slate-200 dark:border-white/[0.08] p-5 space-y-4">
+        <div className="cosmic-card rounded-2xl p-5 space-y-4">
           <h3 className="text-sm font-semibold text-slate-900 dark:text-[#F4F5F7]">
             Subscription Plan Breakdown
           </h3>
@@ -307,7 +311,7 @@ export const ReportsAnalyticsPage: React.FC<ReportsAnalyticsPageProps> = ({
           </div>
         </div>
 
-        <div className="rounded-2xl bg-white dark:bg-[#101318] border border-slate-200 dark:border-white/[0.08] p-5 space-y-4">
+        <div className="cosmic-card rounded-2xl p-5 space-y-4">
           <h3 className="text-sm font-semibold text-slate-900 dark:text-[#F4F5F7]">
             Payment Queue & Token Spend Summary
           </h3>
@@ -315,7 +319,7 @@ export const ReportsAnalyticsPage: React.FC<ReportsAnalyticsPageProps> = ({
             <div className="rounded-xl bg-emerald-500/8 border border-emerald-500/20 p-3">
               <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Approved</span>
+                <span>Paid</span>
               </div>
               <p className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-[#F4F5F7] mt-1">
                 {analytics.approvedPaymentsCount}
@@ -324,7 +328,7 @@ export const ReportsAnalyticsPage: React.FC<ReportsAnalyticsPageProps> = ({
             <div className="rounded-xl bg-amber-500/8 border border-amber-500/20 p-3">
               <div className="flex items-center gap-1.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
                 <Clock className="w-3.5 h-3.5" />
-                <span>Pending</span>
+                <span>Open</span>
               </div>
               <p className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-[#F4F5F7] mt-1">
                 {analytics.pendingPaymentsCount}
@@ -333,7 +337,7 @@ export const ReportsAnalyticsPage: React.FC<ReportsAnalyticsPageProps> = ({
             <div className="rounded-xl bg-rose-500/8 border border-rose-500/20 p-3">
               <div className="flex items-center gap-1.5 text-[11px] font-medium text-rose-700 dark:text-rose-300">
                 <XCircle className="w-3.5 h-3.5" />
-                <span>Rejected</span>
+                <span>Failed</span>
               </div>
               <p className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-[#F4F5F7] mt-1">
                 {analytics.rejectedPaymentsCount}

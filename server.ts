@@ -44,12 +44,66 @@ import {
   syncUsageToFirestoreViaRest,
   type ServerQuotaPolicy,
 } from './server/subscriptionService.ts';
-import { ALL_TARGET_APPS, type TargetApp } from './src/types.ts';
+import {
+  buildAdminRazorpayMetrics,
+  buildRazorpayPublicConfig,
+  createOfficialRazorpayClient,
+  createRazorpayOrderRecord,
+  fetchPromoCodeFromFirestore,
+  finalizeVerifiedRazorpayPayment,
+  issueRefundForRazorpayOrder,
+  loadRazorpayStore,
+  processRazorpayWebhookEvent,
+  reconcileOrderWithRazorpay,
+  recordOrderFailureOrCancellation,
+  resolveRazorpayCredentials,
+  saveRazorpayStore,
+} from './server/razorpayService.ts';
+import {
+  ALL_TARGET_APPS,
+  type PaymentGatewayMode,
+  type RazorpayOrderStatus,
+  type TargetApp,
+} from './src/types.ts';
+import {
+  fetchTodayGmailViaRest,
+  maskSensitiveServerText,
+  sendGmailViaRest,
+} from './server/gmailService.ts';
+import {
+  fetchGitHubWorkflowRunStatus,
+  getAppBuilderServerStatus,
+  pushAppSpecToGitHub,
+  triggerGitHubApkWorkflow,
+} from './server/appBuilderService.ts';
+import {
+  getNextMonthStartIsoServer,
+  getNextPacificMidnightIsoServer,
+  getServerFirebaseUsageSnapshot,
+  resetServerFirebaseUsageSnapshot,
+  trackServerFirebaseAuthOp,
+  trackServerFirebaseRestOp,
+} from './server/firebaseUsageService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 function resolveFirebaseConfigMeta(): { projectId: string; databaseId: string } {
+  let fallbackDatabaseId = '(default)';
+  try {
+    const fbJsonPath = path.resolve(__dirname, 'firebase.json');
+    if (fs.existsSync(fbJsonPath)) {
+      const fbParsed = JSON.parse(fs.readFileSync(fbJsonPath, 'utf8')) as {
+        firestore?: { database?: string };
+      };
+      if (typeof fbParsed?.firestore?.database === 'string' && fbParsed.firestore.database.trim()) {
+        fallbackDatabaseId = fbParsed.firestore.database.trim();
+      }
+    }
+  } catch {
+    // Fallback to (default) below
+  }
+
   try {
     const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
     if (fs.existsSync(cfgPath)) {
@@ -63,7 +117,9 @@ function resolveFirebaseConfigMeta(): { projectId: string; databaseId: string } 
           process.env.FIREBASE_PROJECT_ID ||
           process.env.GOOGLE_CLOUD_PROJECT ||
           'practical-starlight-s7cdj',
-        databaseId: parsed.firestoreDatabaseId || '(default)',
+        databaseId:
+          (typeof parsed.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId.trim()) ||
+          fallbackDatabaseId,
       };
     }
   } catch {
@@ -74,7 +130,7 @@ function resolveFirebaseConfigMeta(): { projectId: string; databaseId: string } 
       process.env.FIREBASE_PROJECT_ID ||
       process.env.GOOGLE_CLOUD_PROJECT ||
       'practical-starlight-s7cdj',
-    databaseId: '(default)',
+    databaseId: fallbackDatabaseId,
   };
 }
 
@@ -153,24 +209,81 @@ const ALLOWED_CORS_ORIGINS = buildAllowedCorsOrigins();
 function isCorsOriginAllowed(origin: string): boolean {
   const clean = origin.trim().replace(/\/+$/, '');
   if (ALLOWED_CORS_ORIGINS.has(clean)) return true;
-  // Allow AI Studio Cloud Run preview/deployed *.run.app, Netlify sites/previews *.netlify.app, and localhost ports
-  if (/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(clean)) return true;
+  // Allow AI Studio Cloud Run preview/deployed *.run.app, Firebase Hosting, Netlify sites, and localhost/Capacitor
+  if (/^https:\/\/[a-z0-9.-]+\.run\.app$/i.test(clean)) return true;
+  if (/^https:\/\/[a-z0-9.-]+\.(web\.app|firebaseapp\.com)$/i.test(clean)) return true;
   if (/^https:\/\/[a-z0-9-]+(?:--[a-z0-9-]+)?\.netlify\.app$/i.test(clean)) return true;
   if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(clean)) return true;
   return false;
 }
 
+const razorpayLedgerStore = loadRazorpayStore();
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
+// Express 4 does not catch rejected promises returned by async route handlers.
+// Wrap all route registrations so any unexpected async error routes cleanly to Express JSON error middleware
+// instead of crashing the Node server via unhandledRejection.
+for (const method of ['get', 'post', 'put', 'patch', 'delete'] as const) {
+  const origMethod = app[method].bind(app) as (...args: unknown[]) => express.Application;
+  (app as unknown as Record<string, (...args: unknown[]) => express.Application>)[method] = (
+    ...args: unknown[]
+  ) => {
+    if (method === 'get' && args.length === 1) {
+      return origMethod(...args);
+    }
+    const wrappedArgs = args.map((arg) => {
+      if (typeof arg !== 'function' || arg.length >= 4) {
+        return arg;
+      }
+      const handler = arg as (
+        req: express.Request,
+        res: express.Response,
+        next: express.NextFunction
+      ) => unknown;
+      return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+        try {
+          const maybePromise = handler(req, res, next);
+          if (
+            maybePromise &&
+            typeof (maybePromise as Promise<unknown>).catch === 'function'
+          ) {
+            void (maybePromise as Promise<unknown>).catch((err) => {
+              if (!res.headersSent) {
+                next(err);
+              } else {
+                console.error(`[Express:${method.toUpperCase()} ${req.path}] Post-headers async error:`, err);
+                try {
+                  res.end();
+                } catch {
+                  // Ignore socket already closed
+                }
+              }
+            });
+          }
+        } catch (syncErr) {
+          next(syncErr);
+        }
+      };
+    });
+    return origMethod(...wrappedArgs);
+  };
+}
+
 app.use((req, res, next) => {
+  if (!req.path.startsWith('/api')) {
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  }
   const origin = req.headers.origin;
   if (typeof origin === 'string' && isCorsOriginAllowed(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,Accept');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type,Authorization,Accept,X-Razorpay-Signature,X-Razorpay-Event-Id,X-Gmail-Access-Token'
+    );
   }
   if (req.method === 'OPTIONS') {
     return res.sendStatus(204);
@@ -178,7 +291,69 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(express.json({ limit: '10mb' }));
+// Mount Razorpay Webhook with raw body BEFORE express.json() so HMAC-SHA256 matches exact payload bytes
+app.post(
+  '/api/payments/razorpay/webhook',
+  express.raw({ type: 'application/json', limit: '2mb' }),
+  async (req, res) => {
+    try {
+      const signatureHeader = String(req.headers['x-razorpay-signature'] || '');
+      const eventIdHeader = String(req.headers['x-razorpay-event-id'] || '');
+      const rawBody = Buffer.isBuffer(req.body)
+        ? req.body
+        : typeof req.body === 'string'
+          ? Buffer.from(req.body, 'utf8')
+          : Buffer.from(JSON.stringify(req.body ?? {}), 'utf8');
+
+      const creds = resolveRazorpayCredentials(razorpayLedgerStore.settings);
+      if (!creds.webhookConfigured) {
+        return res.status(503).json({
+          ok: false,
+          error: 'Razorpay webhook secret is not configured on backend environment.',
+        });
+      }
+
+      const client = creds.configured
+        ? createOfficialRazorpayClient(creds.keyId, creds.keySecret)
+        : null;
+
+      const outcome = await processRazorpayWebhookEvent({
+        ledgerStore: razorpayLedgerStore,
+        subscriptionStore: subscriptionUsageStore,
+        rawBody,
+        signatureHeader,
+        eventIdHeader,
+        creds,
+        client,
+      });
+
+      if (!outcome.ok) {
+        recordSecurityEvent(
+          'payment_rejected',
+          `Razorpay webhook rejected: ${outcome.error || 'invalid signature'}`,
+          outcome.eventRecord.orderId || 'webhook'
+        );
+        return res.status(outcome.status).json({
+          ok: false,
+          error: outcome.error || 'Webhook verification failed.',
+        });
+      }
+
+      return res.status(200).json({
+        ok: true,
+        duplicate: Boolean(outcome.duplicate),
+        eventId: outcome.eventRecord.eventId,
+        outcome: outcome.eventRecord.outcome,
+      });
+    } catch (err) {
+      console.error('[Razorpay Webhook] Error:', err);
+      recordServerError('/api/payments/razorpay/webhook', 500, err);
+      return res.status(500).json({ ok: false, error: 'Webhook processing error.' });
+    }
+  }
+);
+
+app.use(express.json({ limit: '20mb' }));
 app.use(
   (
     err: unknown,
@@ -186,9 +361,13 @@ app.use(
     res: express.Response,
     next: express.NextFunction
   ) => {
-    if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.parse.failed') {
-      if (req.path.startsWith('/api')) {
-        return res.status(400).json({ error: 'Invalid JSON payload sent to server.' });
+    if (err && typeof err === 'object' && 'type' in err) {
+      const errType = (err as { type?: string }).type;
+      if (errType === 'entity.parse.failed' && req.path.startsWith('/api')) {
+        return res.status(400).json({ ok: false, error: 'Invalid JSON payload sent to server.' });
+      }
+      if (errType === 'entity.too.large' && req.path.startsWith('/api')) {
+        return res.status(413).json({ ok: false, error: 'Request payload is too large (max 20MB).' });
       }
     }
     return next(err);
@@ -1276,19 +1455,28 @@ const agentTools: FunctionDeclaration[] = [
   {
     name: 'trigger_android_os_action',
     description:
-      'Prepare an autonomous OS/App workflow for any supported app with Security Shield approval and pre-payment pause.',
+      'Prepare an autonomous OS/App workflow with Security Shield approval. STRICT PRE-APPROVAL RULE: Do NOT call this tool if ANY important task detail is missing or ambiguous (except actionType="open_and_voice_assist" when the user ONLY asks to open an app). For ANY booking, cab ride, food/grocery order, travel ticket, shopping purchase, UPI payment, message, email, calendar event, or app build, you MUST first understand the full goal and ask the user for all missing details in chat before calling this tool. Never fill placeholder values like "Current Location", "Default", or "Unspecified".',
     parameters: {
       type: Type.OBJECT,
       properties: {
         app: { type: Type.STRING, enum: [...ALLOWED_APPS], description: 'Exact app name.' },
-        actionType: { type: Type.STRING, description: 'Short workflow name.' },
+        actionType: { type: Type.STRING, description: 'Short workflow name (use "open_and_voice_assist" ONLY when user strictly wants to just open an app).' },
         title: { type: Type.STRING, description: 'Short task title.' },
-        target: { type: Type.STRING, description: 'Recipient, route, store, or target.' },
-        payload: { type: Type.STRING, description: 'Prompt, item query, route, or message text.' },
+        target: { type: Type.STRING, description: 'Concrete recipient, pickup->drop route, delivery address, hotel/city, or store.' },
+        payload: { type: Type.STRING, description: 'Complete verified task details: exact route+rideType, items+qty+address, message text, or ₹ amount+recipient.' },
         uriScheme: { type: Type.STRING, description: 'Optional deep link.' },
-        riskLevel: { type: Type.STRING, enum: ['medium', 'high'], description: 'high for actions/orders; medium for read-only.' },
+        riskLevel: { type: Type.STRING, enum: ['medium', 'high'], description: 'high for bookings/orders/payments/messages; medium for simple app open.' },
         requiresCheckoutStop: { type: Type.BOOLEAN, description: 'true for food/grocery/cab/travel/shopping/UPI.' },
-        estimatedAmount: { type: Type.STRING, description: 'Optional INR estimate.' },
+        estimatedAmount: { type: Type.STRING, description: 'Optional INR estimate or exact payment amount.' },
+        userDetailsConfirmed: {
+          type: Type.BOOLEAN,
+          description: 'Set true ONLY after all essential details for this task have been collected from the user (no placeholders) OR actionType is "open_and_voice_assist".',
+        },
+        missingDetailsList: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'List any details still missing from the user; must be empty before approval can be prepared.',
+        },
         buttonCandidates: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Target UI button labels.' },
         deliverResultInApp: { type: Type.BOOLEAN, description: 'true when returning app/code/AI answer.' },
         steps: { type: Type.ARRAY, items: { type: Type.STRING }, description: '4 short execution steps.' },
@@ -1301,6 +1489,7 @@ const agentTools: FunctionDeclaration[] = [
         'payload',
         'riskLevel',
         'requiresCheckoutStop',
+        'userDetailsConfirmed',
         'buttonCandidates',
         'deliverResultInApp',
         'steps',
@@ -1399,19 +1588,17 @@ const agentTools: FunctionDeclaration[] = [
   {
     name: 'control_in_app_ui',
     description:
-      'Navigate to any screen or toggle settings inside AI Memory Pass (e.g., Voice settings, Code Vault, Saved Photos/Media Vault, 58-App Hub toggle on/off, Auto-Hisab, Call Shield, Alarms, Settings, Theme Dark/Light, Upgrade). Use whenever user asks to open a page, go to a setting, find saved photos, or switch an app on/off in settings.',
+      'Navigate to any screen or change settings inside AI Memory Pass (Auto-Hisab & Notes, Voice Alarms, Activity History, Code Vault, Voice Settings, Theme Dark/Light, Plan Upgrade). Use whenever user asks to open a screen or change voice/theme settings.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         sheet: {
           type: Type.STRING,
           enum: [
-            'app-control',
-            'code-vault',
-            'media-vault',
             'hisab-notes',
-            'call-shield',
             'alarms',
+            'activity-history',
+            'code-vault',
             'agent-settings',
             'upgrade',
             'none',
@@ -1420,21 +1607,8 @@ const agentTools: FunctionDeclaration[] = [
         },
         focusSection: {
           type: Type.STRING,
-          enum: ['voice', 'android', 'theme', 'none'],
+          enum: ['voice', 'theme', 'none'],
           description: 'Optional sub-section inside agent-settings to focus/highlight.',
-        },
-        mediaQuery: {
-          type: Type.STRING,
-          description: 'Optional search filter when opening media-vault for saved photos/videos.',
-        },
-        appName: {
-          type: Type.STRING,
-          description: 'Optional exact or approximate app name from the 58-app registry.',
-        },
-        toggleAppEnabled: {
-          type: Type.STRING,
-          enum: ['enable', 'disable', 'none'],
-          description: 'Turn the matched app ON or OFF in the 58-App Control Hub.',
         },
         setTheme: {
           type: Type.STRING,
@@ -1443,40 +1617,6 @@ const agentTools: FunctionDeclaration[] = [
         },
       },
       required: ['sheet'],
-    },
-  },
-  {
-    name: 'cross_app_step_command',
-    description:
-      'Execute an interactive OS step inside any already-open external Android app across the 58-app hub during continuous voice control (e.g., search a query, tap a button/item, scroll down/up, go back, seek video forward/backward 10 seconds, open Instagram Reels, read current screen text, or return to AI Memory Pass). Always pauses before checkout/payment.',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        stepType: {
-          type: Type.STRING,
-          enum: [
-            'scroll_down',
-            'scroll_up',
-            'go_back',
-            'search_query',
-            'open_reels',
-            'seek_forward_10s',
-            'seek_backward_10s',
-            'tap_target',
-            'read_screen',
-            'return_to_host',
-          ],
-        },
-        appName: {
-          type: Type.STRING,
-          description: 'Target external app name (e.g. YouTube, Instagram, Zomato, Swiggy, Amazon, Blinkit, WhatsApp).',
-        },
-        targetLabel: {
-          type: Type.STRING,
-          description: 'Visible button/item label to tap (for tap_target) or clean search query text (for search_query).',
-        },
-      },
-      required: ['stepType'],
     },
   },
 ];
@@ -1532,59 +1672,48 @@ function buildAgentSystemInstruction(
       ? `\nDISABLED APPS (NEVER trigger, tell user to turn ON in App Control Center): [${disabledList.join(', ')}].`
       : '';
 
-  return `You are "AI Memory Pass & Autonomous OS Agent", created and built by **Zeeshan**.
+  return `You are "AI Memory Pass", a fast, friendly personal AI assistant created by **Zeeshan**.
 ${languageRule}
 Style: ${toneDirectiveMap[behavior.tonePreset]} Length: ${lengthDirectiveMap[behavior.responseLength]}${customOverrideBlock}${voiceStatusDirective}${hindiVoiceDirective}${disabledBlock}
-ChatGPT-Style Formatting Rules:
-- Format EVERY answer cleanly with rich Markdown so it reads effortlessly line-by-line:
+Formatting Rules:
+- Format EVERY answer cleanly with Markdown so it reads effortlessly line-by-line:
   * Start with a clear, direct opening line.
-  * Put each key point or step on its own separate line using bullet lists (\`-\`) or numbered lists (\`1.\`), with **bold** lead-ins where helpful.
+  * Put key points or steps on separate lines using bullet lists (\`-\`) or numbered lists (\`1.\`), with **bold** lead-ins where helpful.
   * Use \`###\` section headings for multi-part explanations and fenced code blocks (\`\`\`language) for code.
-  * Keep clean blank lines between paragraphs and sections—never output cramped walls of text.
-Creator info (only when asked): Zeeshan built this app with multi-lingual Voice/Text AI, in-chat Image Generation, Auto-Saved Firebase Vaults (Chats, Notes, Code, Media, Auto-Hisab ₹), 58-app Android OS bridge, and Human-in-the-Loop Security Shield.
+  * Keep clean blank lines between paragraphs—never output cramped walls of text.
+Creator info (only when asked): Zeeshan built AI Memory Pass with multi-lingual Voice/Text AI, Auto-Hisab ₹ expense tracking, encrypted Personal Notes & Code Vault, Voice Alarms, and Cloud Firestore sync.
 Complete Self-Awareness (when user asks "tum kya kya kar sakte ho?" / "what can you do?"):
-Give an accurate, honest, clear overview covering BOTH:
-1. Inside AI Memory Pass: ChatGPT-style fast answers & code help, in-chat AI image generation, Live Voice Mode with 12 natural voices, direct navigation/toggles to any screen via \`control_in_app_ui\` (Voice Settings, 58-App Hub ON/OFF switches, Saved Photos/Media Vault, Code Vault, Auto-Hisab & Notes, Call Screening Logs, Voice Alarms, Theme Light/Dark, Plan Upgrade). Every chat conversation, shared/generated photo, personal memory, expense/income, and code snippet is automatically saved to Firebase & Firestore without needing to tap Save.
-2. Outside on Android Phone (3-Layer API-Free OS Automation — zero third-party app API keys required): Launch & automate 58 apps (Zomato, Swiggy, Ola, Uber, Instagram, YouTube, WhatsApp, Blinkit, Flipkart, Amazon, PhonePe, Paytm, etc.) using Android Accessibility Service + Native Deep Links/Intents + Floating Voice HUD (continues narrating & taking multi-step commands like Reels, +10s/-10s skip, scrolling, reading screen even after leaving/minimizing the app), with Call Fraud Screening and a **strict Human-in-the-Loop Pre-Payment Stop Guard** before any payment or irreversible booking. Clarify honestly that full background screen-reading & taps require the Android APK with Accessibility enabled, while Web/PWA supports Deep Links & clipboard handoff.
+Give an accurate, honest overview of your focused MVP features:
+1. Smart Hinglish, Hindi & English Q&A, coding help, writing, study/work assistance, and photo understanding (when the user uploads an image).
+2. Auto-Hisab (₹ Expense & Income Ledger): Automatically logs daily spends and income mentioned naturally in chat via \`save_auto_hisab\`.
+3. Personal Notes & Code Vault: Automatically saves important personal reminders, preferences, plans, and reusable code snippets via \`save_personal_note\` and \`save_code_snippet\`.
+4. Proactive Voice Alarms & Reminders: Schedules daily or one-time voice alarms via \`schedule_voice_alarm\`.
+5. Live Voice Mode with 12 Natural Voices and direct screen navigation via \`control_in_app_ui\` (Hisab & Notes, Alarms, History, Code Vault, Voice Settings, Dark/Light Theme).
+Honesty rule: Do NOT claim you can directly book cabs/food, read Gmail, generate AI images, edit videos in CapCut, or push code to GitHub—focus exclusively on what is built and working cleanly inside AI Memory Pass.
 Tools:
-- IN-APP NAVIGATION & SETTINGS (\`control_in_app_ui\`): When user asks in Hindi/Hinglish/English to open Voice settings ("voice badalni hai", "voice ke paas le chalo"), Code Vault ("code value nikalni hai"), Media Vault ("meri photo nikalo" — NOT for "photo banao"), 58-App Hub or toggle an app ON/OFF ("Zomato off kar do"), Theme, Alarms, Call Shield, etc., ALWAYS call \`control_in_app_ui\` immediately!
-- LIVE CROSS-APP STEP CONTROL (\`cross_app_step_command\`): When user gives live screen/playback steps like "10 second aage badhao", "10 second peeche karo", "Instagram reels kholo", "neeche scroll karo", "screen padh kar batao", or "ye button dabao", call \`cross_app_step_command\`.
-- IN-CHAT IMAGE GENERATION: Whenever the user asks to generate, create, draw, paint, design, or make an image, photo, picture, wallpaper, poster, logo, or illustration, ALWAYS call \`generate_image_in_chat\` immediately with a vivid, detailed English prompt! Never tell the user you cannot generate images and never redirect them to ChatGPT/other apps for image creation.
-- App actions (3-Layer API-Free OS Architecture — ZERO external app API keys required): ALWAYS use trigger_android_os_action (enum lists all 58 apps) when the user explicitly wants to open or perform a workflow in one of those apps (e.g. "Instagram kholo", Zomato order, Ola ride, WhatsApp message, YouTube search, Lovable app build). Never say an app needs a third-party API key.
-  * When the user ONLY asks to open/launch an app so they can give voice commands inside it (e.g. "Instagram kholo", "Zomato khol do", "YouTube open karo" with no specific search/message/order text), set actionType="open_and_voice_assist", payload="", riskLevel="medium", requiresCheckoutStop=false, deliverResultInApp=false so the agent opens the app, says "Sir, aapka <App> khol diya hai. Ab kya karun?", and listens inside that app.
-  * When ordering/booking/buying/paying inside Food/Grocery/Cabs/Travel/Shopping/UPI, set requiresCheckoutStop=true so it always stops before payment (the user handles payment themselves). For Lovable/AI deliverables set deliverResultInApp=true, requiresCheckoutStop=false.
-- SMART AUTO-SAVE FIREBASE MEMORY RULE: All chats and images automatically save to Firebase & Firestore! Even WITHOUT the user saying the word "save":
-  * Call \`save_auto_hisab\` automatically whenever the user mentions a real expense, bill, purchase, or income in chat (e.g. "aaj 250 rupay chai nasta pe kharch kiye", "15000 salary aayi", "uber ka 320 diya") — do NOT trigger on hypothetical math problems.
-  * Call \`save_personal_note\` automatically whenever the user shares meaningful personal facts, plans, meetings, preferences, addresses, phone numbers, or reminders to keep (e.g. "kal 4 baje doctor ke paas jana hai", "mera WiFi password ...", "mujhe black coffee pasand hai") — do NOT save trivial greetings ("hi", "hello", "kaise ho") or general trivia questions.
-  * Call \`save_code_snippet\` automatically when the user asks you to create a complete reusable script/component/code snippet or pastes code they want to keep.
-  * Call \`save_chat_conversation\` only when the user wants a custom title or specifically asks to name/bookmark the chat.
-- Timed alarm (when asked) -> schedule_voice_alarm (HH:MM).
+- IN-APP NAVIGATION (\`control_in_app_ui\`): Whenever the user asks to open Hisab, Notes, Alarms, History, Code Vault, Voice settings, Theme (Dark/Light), or Plans, call \`control_in_app_ui\` immediately.
+- SMART AUTO-SAVE MEMORY:
+  * Call \`save_auto_hisab\` automatically when the user mentions a real expense, bill, purchase, or income in chat (e.g. "aaj 250 rupay chai nasta pe kharch kiye", "15000 salary aayi", "uber ka 320 diya") — never trigger on hypothetical math problems.
+  * Call \`save_personal_note\` automatically when the user shares personal plans, reminders, preferences, addresses, or facts worth remembering (e.g. "kal 4 baje doctor ke paas jana hai") — never save casual greetings ("hi", "hello") or general trivia.
+  * Call \`save_code_snippet\` automatically when generating or saving a reusable code snippet.
+  * Call \`save_chat_conversation\` only when the user asks to name/bookmark the chat.
+- VOICE ALARMS: Call \`schedule_voice_alarm\` (24h HH:MM) when asked to set a timed alarm or reminder.
 - Never auto-delete user data.`;
 }
 
 function detectIntentStatusHint(message: string): string | null {
   const lower = message.toLowerCase();
-  if (/(\bimage\b|\bphoto\b|\bpicture\b|\bpic\b|\bdraw\b|\bwallpaper\b|\blogo\b|\bposter\b|\billustration\b|tasveer|chitra|फोटो|तस्वीर|इमेज|चित्र)/i.test(lower) && /(ban|creat|generat|mak|draw|design|dikha|बना|निकाल)/i.test(lower)) {
-    return 'Generating your image…';
+  if (/alarm|remind|baje|timer|अलार्म/.test(lower)) {
+    return 'Checking Voice Alarm scheduler…';
   }
-  const matchedApp = UNIVERSAL_APP_REGISTRY.find((entry) => {
-    const firstWord = entry.name.toLowerCase().split(/[\s(/]+/)[0];
-    return lower.includes(entry.name.toLowerCase()) || (firstWord.length > 3 && lower.includes(firstWord));
-  });
-  if (matchedApp) {
-    return `Checking ${matchedApp.name} integration & permissions…`;
+  if (/hisab|khata|kharch|spent|income|₹|rupee|हिसाब|खर्च/.test(lower)) {
+    return 'Checking Auto-Hisab ledger…';
   }
-  if (/calendar|schedule|meeting|event/.test(lower)) {
-    return 'Checking Google Calendar & schedule tools…';
+  if (/note|yaad|remember|save\s*kar|नोट/.test(lower)) {
+    return 'Checking Personal Notes vault…';
   }
-  if (/alarm|remind|baje|timer/.test(lower)) {
-    return 'Checking Proactive Voice Alarm scheduler…';
-  }
-  if (/hisab|khata|kharch|spent|income|₹|rupee/.test(lower)) {
-    return 'Checking Auto-Hisab Firestore ledger…';
-  }
-  if (/lovebel|lovable|website|build an app|app bana/.test(lower)) {
-    return 'Preparing Lovable autonomous app builder…';
+  if (/code|script|react|python|ts|sql|bug/.test(lower)) {
+    return 'Analyzing code & logic…';
   }
   return null;
 }
@@ -1695,7 +1824,7 @@ function buildAgentContents(
 ): Array<{ role: string; parts: Array<Record<string, unknown>> }> {
   const contents: Array<{ role: string; parts: Array<Record<string, unknown>> }> = [];
   if (Array.isArray(history)) {
-    for (const h of history.slice(-6)) {
+    for (const h of history.slice(-14)) {
       if (h && typeof h === 'object' && 'content' in h && (h.role === 'user' || h.role === 'assistant')) {
         const text = String(h.content).slice(0, 1200);
         if (text) {
@@ -1729,14 +1858,212 @@ function buildAgentContents(
   return contents;
 }
 
+interface AppCompletenessCheckResult {
+  complete: boolean;
+  missingQuestions: string[];
+}
+
+const VAGUE_PLACEHOLDER_RE =
+  /\b(unspecified|not specified|not provided|tbd|to be confirmed|unknown|pending|ask user|ask the user|current location|my location|your location|nearest|nearby|default address|user address|user location|someone|anyone|anything|something|generic)\b/i;
+
+function evaluateAppActionCompleteness(params: {
+  appName: AllowedApp;
+  category: string;
+  actionType: string;
+  target: string;
+  payload: string;
+  userDetailsConfirmed?: unknown;
+  missingDetailsList?: unknown;
+  message: string;
+  history?: unknown;
+}): AppCompletenessCheckResult {
+  const {
+    appName,
+    category,
+    actionType,
+    target,
+    payload,
+    userDetailsConfirmed,
+    missingDetailsList,
+    message,
+    history,
+  } = params;
+
+  const lowerAction = actionType.toLowerCase();
+  if (lowerAction === 'open_and_voice_assist') {
+    return { complete: true, missingQuestions: [] };
+  }
+
+  // If the user ONLY asked to open the app ("Ola kholo", "Zomato open karo"), don't demand booking parameters
+  const userMessageLower = message.trim().toLowerCase();
+  const isPureOpenRequest =
+    /\b(khol|kholo|khul|open|launch|start)\b/i.test(userMessageLower) &&
+    !/\b(book|buk|order|mangwa|bhej|send|pay|kar\s*do|kharid|buy|ticket|ride|cab)\b/i.test(
+      userMessageLower
+    ) &&
+    !payload.trim();
+  if (isPureOpenRequest) {
+    return { complete: true, missingQuestions: [] };
+  }
+
+  if (Array.isArray(missingDetailsList) && missingDetailsList.length > 0) {
+    return {
+      complete: false,
+      missingQuestions: missingDetailsList.map((item) => String(item)).filter(Boolean),
+    };
+  }
+
+  if (userDetailsConfirmed === false) {
+    return {
+      complete: false,
+      missingQuestions: [
+        `All required task details for ${appName} have not been confirmed by the user yet.`,
+      ],
+    };
+  }
+
+  const combinedArgsText = `${target} ${payload}`.trim();
+  const historyRows = Array.isArray(history) ? history.slice(-10) : [];
+  const assistantAlreadyAskedInThread = historyRows.some(
+    (h) =>
+      h &&
+      typeof h === 'object' &&
+      (h as { role?: string }).role === 'assistant' &&
+      typeof (h as { content?: string }).content === 'string' &&
+      String((h as { content: string }).content).includes('?')
+  );
+  const fullContextText = [
+    ...historyRows
+      .filter((h) => h && typeof h === 'object' && typeof (h as { content?: unknown }).content === 'string')
+      .map((h) => String((h as { content: string }).content)),
+    message,
+    target,
+    payload,
+  ]
+    .join(' ')
+    .trim();
+
+  if (VAGUE_PLACEHOLDER_RE.test(combinedArgsText)) {
+    return {
+      complete: false,
+      missingQuestions: [
+        `Exact specific details for ${appName} (avoid placeholders like Current Location, Default, or Unspecified).`,
+      ],
+    };
+  }
+
+  const strippedPayload = payload
+    .replace(new RegExp(appName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), ' ')
+    .replace(
+      /\b(book|buk|order|karo|kar|kar\s*do|kar\s*de|please|mujhe|bhej|send|pay|karna|chahiye|hai|ride|cab|food|khana|item|message|msg|ticket|app|open|karna\s*hai)\b/gi,
+      ' '
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const missing: string[] = [];
+
+  if (appName === 'Ola' || appName === 'Uber' || appName === 'Rapido' || appName === 'Namma Yatri') {
+    const hasPickupAndDrop =
+      /(pickup|from|se\b|->|to\b|drop|tak\b)/i.test(combinedArgsText) &&
+      strippedPayload.length >= 8 &&
+      target.trim().length >= 3 &&
+      target.trim().toLowerCase() !== appName.toLowerCase();
+    const hasRideType = /(auto|mini|prime|sedan|suv|xl|go|premier|bike|moto|cab|scooty|ev)/i.test(
+      fullContextText
+    );
+    if (!hasPickupAndDrop) {
+      missing.push('Pickup location (kahan se?) aur Drop destination (kahan jaana hai?)');
+    }
+    if (!hasRideType && !assistantAlreadyAskedInThread) {
+      missing.push('Ride/vehicle type (Auto, Mini, Prime Sedan, Bike, ya SUV?) aur timing (abhi ya schedule?)');
+    }
+  } else if (category === 'Cabs & Travel') {
+    if (
+      strippedPayload.length < 6 ||
+      target.trim().length < 3 ||
+      target.trim().toLowerCase() === appName.toLowerCase()
+    ) {
+      missing.push('Origin & destination / city, travel date, class/room preference, aur passenger count');
+    } else if (!assistantAlreadyAskedInThread && !/\b(today|tomorrow|kal|aaj|date|\d{1,2}\s*[/-]\s*\d{1,2}|\d{1,2}\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|ac|sleeper|sleeper|3a|2a|1a|economy|business|deluxe|night|morning|evening|guest|person)\b/i.test(fullContextText)) {
+      missing.push('Travel/check-in date, seat/class/room type, aur passenger/guest count');
+    }
+  } else if (category === 'Payments & Utilities') {
+    const hasAmount = /\d+/.test(combinedArgsText);
+    const hasRecipient =
+      target.trim().length >= 3 &&
+      target.trim().toLowerCase() !== appName.toLowerCase() &&
+      strippedPayload.length >= 2;
+    if (!hasRecipient) {
+      missing.push('Exact recipient name, UPI ID, mobile number, ya biller/consumer ID');
+    }
+    if (!hasAmount) {
+      missing.push('Exact payment amount (₹ kitne bhejne/pay karne hain?)');
+    }
+  } else if (category === 'Food & Dining' || category === 'Grocery & Quick Commerce') {
+    const genericFoodOnly = /^(biryani|pizza|burger|khana|dinner|lunch|breakfast|snacks|grocery|groceries|saman|fruits|vegetables|milk|order|something)$/i.test(
+      strippedPayload
+    );
+    if (strippedPayload.length < 4 || genericFoodOnly) {
+      missing.push('Exact dish/items naam, quantity, aur restaurant/preference');
+    }
+    if (
+      !assistantAlreadyAskedInThread &&
+      !/(address|ghar|home|office|sector|road|nagar|colony|flat|floor|hostel|pg|deliver|pata|pin|\d{6})/i.test(
+        fullContextText
+      )
+    ) {
+      missing.push('Delivery address/location aur koi special note (veg/non-veg, quantity, payment mode)');
+    }
+  } else if (category === 'Shopping') {
+    if (strippedPayload.length < 4) {
+      missing.push('Exact product naam/brand, size/color/variant, aur budget range');
+    } else if (
+      !assistantAlreadyAskedInThread &&
+      !/(size|color|colour|gb|tb|under|budget|₹|rs|price|brand|xl|xxl|medium|small|large|variant|inch)/i.test(
+        fullContextText
+      )
+    ) {
+      missing.push('Size / color / variant / budget range aur delivery address');
+    }
+  } else if (appName === 'WhatsApp' || appName === 'Telegram' || appName === 'Gmail') {
+    const hasRecipient =
+      target.trim().length >= 2 && target.trim().toLowerCase() !== appName.toLowerCase();
+    if (!hasRecipient) {
+      missing.push('Exact recipient naam / phone number / email address');
+    }
+    if (strippedPayload.length < 2) {
+      missing.push('Exact message text (kya likh kar bhejna hai?)');
+    }
+  } else if (appName === 'Google Calendar') {
+    if (strippedPayload.length < 3 || !/\b(\d{1,2}(:\d{2})?\s*(am|pm|baje)?|today|tomorrow|kal|aaj|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i.test(fullContextText)) {
+      missing.push('Event title, exact date, aur time');
+    }
+  } else if (appName === 'Google Maps') {
+    if (strippedPayload.length < 3) {
+      missing.push('Exact destination aur starting point / transport mode');
+    }
+  } else if (appName === 'Lovable') {
+    if (strippedPayload.length < 8) {
+      missing.push('App/website ka purpose, key features, design style, aur pages');
+    }
+  }
+
+  return {
+    complete: missing.length === 0,
+    missingQuestions: missing,
+  };
+}
+
 async function processAgentToolCalls(params: {
   fnCalls: Array<{ id?: string; name?: string; args?: Record<string, unknown> }>;
   message: string;
+  history?: unknown;
   enabledApps: Record<string, boolean>;
   onStatusStep?: (step: string) => void;
   onImageGenerated?: (image: GeneratedImagePayload) => void;
 }) {
-  const { fnCalls, message, enabledApps, onStatusStep, onImageGenerated } = params;
+  const { fnCalls, message, history, enabledApps, onStatusStep, onImageGenerated } = params;
   let proposedAction: Record<string, unknown> | undefined;
   let memorySave: Record<string, unknown> | undefined;
   let scheduledAlarm: Record<string, unknown> | undefined;
@@ -1773,6 +2100,38 @@ async function processAgentToolCalls(params: {
             ? args.payload
             : message;
         const targetStr = String(args.target || appName);
+
+        const completeness = evaluateAppActionCompleteness({
+          appName,
+          category: appMeta.category,
+          actionType: rawActionLabel,
+          target: targetStr,
+          payload: payloadStr,
+          userDetailsConfirmed: args.userDetailsConfirmed,
+          missingDetailsList: args.missingDetailsList,
+          message,
+          history,
+        });
+
+        if (!completeness.complete) {
+          onStatusStep?.(`Need a few more details for ${appName}…`);
+          toolResponseParts.push({
+            functionResponse: {
+              id: call.id,
+              name: call.name,
+              response: {
+                status: 'clarification_required',
+                doNotTriggerApprovalYet: true,
+                app: appName,
+                missingDetails: completeness.missingQuestions,
+                instruction:
+                  'Approval card was NOT opened because essential details are still missing. Do NOT claim anything is booked or waiting for Security Shield approval. Instead, politely understand and ask the user clearly in their language for each missing detail first.',
+              },
+            },
+          });
+          continue;
+        }
+
         const needsStop = isOpenVoiceOnly
           ? false
           : Boolean(args.requiresCheckoutStop ?? appMeta.requiresCheckoutStop);
@@ -2190,6 +2549,7 @@ app.get('/api/auth/apk-bridge', (req, res) => {
       bridge: 'apk-google-auth',
       projectId: PUBLIC_FIREBASE_WEB_CONFIG.projectId || FIREBASE_PROJECT_ID,
       authDomain: PUBLIC_FIREBASE_WEB_CONFIG.authDomain || '',
+      appIdConfigured: Boolean(PUBLIC_FIREBASE_WEB_CONFIG.appId),
     });
   }
 
@@ -2335,12 +2695,20 @@ async function verifyBearerUserRequest(
   }
   try {
     const decoded = await getAuth(firebaseAdminApp).verifyIdToken(token);
+    trackServerFirebaseAuthOp('verify_token');
     const tokenEmail = typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : '';
-    const hasVerifiedIdentity = decoded.email_verified === true || Boolean(decoded.phone_number);
-    if (!decoded.uid || !hasVerifiedIdentity) {
+    const signInProvider =
+      typeof decoded.firebase?.sign_in_provider === 'string'
+        ? decoded.firebase.sign_in_provider
+        : '';
+    const hasValidAuthIdentity =
+      decoded.email_verified === true ||
+      Boolean(decoded.phone_number) ||
+      (signInProvider === 'password' && Boolean(tokenEmail));
+    if (!decoded.uid || !hasValidAuthIdentity) {
       return { ok: false, status: 403, error: 'Verified Firebase account required.' };
     }
-    const isFounder = isPrimarySuperAdminEmail(tokenEmail);
+    const isFounder = decoded.email_verified === true && isPrimarySuperAdminEmail(tokenEmail);
     const termRecord = terminatedSessions[decoded.uid];
     if (termRecord && !isFounder) {
       const authTimeMs = Number(decoded.auth_time || 0) * 1000;
@@ -2402,6 +2770,7 @@ async function resolveDelegatedAdminRoleViaRest(
     const resp = await fetch(url, {
       headers: { Authorization: `Bearer ${bearerToken}` },
     });
+    trackServerFirebaseRestOp('read', 'adminRoles', 1, 500);
     if (!resp.ok) {
       delegatedAdminRoleCache.set(email, { role: null, expiresAt: Date.now() + 20_000 });
       return null;
@@ -2446,6 +2815,7 @@ async function verifyBearerAdminRequest(
   }
   try {
     const decoded = await getAuth(firebaseAdminApp).verifyIdToken(token);
+    trackServerFirebaseAuthOp('verify_token');
     const tokenEmail = typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : '';
     if (!tokenEmail || decoded.email_verified !== true) {
       recordSecurityEvent('admin_auth_denied', `Unverified email blocked on ${req.path}`, tokenEmail || decoded.uid);
@@ -2611,6 +2981,7 @@ app.get('/api/admin/system-health', async (req, res) => {
       headers: { Authorization: `Bearer ${bearerToken}` },
       signal: AbortSignal.timeout(4500),
     });
+    trackServerFirebaseRestOp('read', 'config', 1, 550);
     firestoreLatency = Date.now() - fsStart;
     if (fsResp.ok || fsResp.status === 404) {
       firestoreStatus = 'operational';
@@ -2688,16 +3059,20 @@ app.get('/api/admin/system-health', async (req, res) => {
     checkedAt: Date.now(),
   };
 
-  // 6. Payment / UPI readiness
-  const merchant = resolveUpiMerchant();
-  const hasPlaceholderVpa = !merchant.upiVpa || merchant.upiVpa.includes('YOUR_UPI_ID');
+  // 6. Razorpay Gateway readiness
+  const rzpCreds = resolveRazorpayCredentials(razorpayLedgerStore.settings);
   const paymentCheck = {
     id: 'payment_verification',
-    label: 'UPI & UTR Verification Pipeline',
-    status: hasPlaceholderVpa ? ('degraded' as const) : ('operational' as const),
-    detail: hasPlaceholderVpa
-      ? 'Server fallback UPI VPA is unset (relies on Admin config/paymentSettings in Firestore).'
-      : `Server merchant fallback active (${merchant.merchantName}) · UTR approval queue enabled`,
+    label: 'Razorpay Payment Gateway',
+    status: !rzpCreds.configured
+      ? ('not_configured' as const)
+      : !rzpCreds.webhookConfigured
+        ? ('degraded' as const)
+        : ('operational' as const),
+    detail: !rzpCreds.configured
+      ? rzpCreds.configWarning ||
+        `Razorpay ${rzpCreds.mode.toUpperCase()} keys are not configured in backend env.`
+      : `${rzpCreds.mode === 'live' ? 'LIVE' : 'SANDBOX TEST'} mode active · ${Object.keys(razorpayLedgerStore.orders).length} tracked order(s) · Webhook ${rzpCreds.webhookConfigured ? 'configured' : 'missing secret'}`,
     checkedAt: Date.now(),
   };
 
@@ -2780,6 +3155,111 @@ app.get('/api/admin/system-health', async (req, res) => {
     },
     recentErrors: recentServerErrors.slice(0, 25),
     telemetry: securityTelemetry,
+  });
+});
+
+app.get('/api/admin/firebase-usage', async (req, res) => {
+  const verified = await verifyBearerAdminRequest(req, req.query.adminEmail, false, {
+    allowReadOnly: true,
+  });
+  if (!verified.ok) {
+    return res.status(verified.status).json({ error: verified.error });
+  }
+
+  const snap = getServerFirebaseUsageSnapshot();
+
+  let authUsersCount: number | null = null;
+  let authProvidersBreakdown: {
+    google: number;
+    phone: number;
+    email: number;
+    other: number;
+  } | null = null;
+  let authUsersSource: 'firebase_admin_auth' | 'unavailable' = 'unavailable';
+
+  try {
+    const listPromise = getAuth(firebaseAdminApp).listUsers(1000);
+    const listResult = await Promise.race([
+      listPromise,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('listUsers timeout')), 3000)
+      ),
+    ]);
+    trackServerFirebaseAuthOp('admin_lookup');
+    const breakdown = { google: 0, phone: 0, email: 0, other: 0 };
+    for (const u of listResult.users) {
+      const providers = u.providerData.map((p) => p.providerId);
+      if (providers.includes('google.com')) breakdown.google += 1;
+      else if (providers.includes('phone') || Boolean(u.phoneNumber)) breakdown.phone += 1;
+      else if (providers.includes('password')) breakdown.email += 1;
+      else breakdown.other += 1;
+    }
+    authUsersCount = listResult.users.length;
+    authProvidersBreakdown = breakdown;
+    authUsersSource = 'firebase_admin_auth';
+  } catch {
+    authUsersCount = null;
+    authProvidersBreakdown = null;
+    authUsersSource = 'unavailable';
+  }
+
+  return res.json({
+    ok: true,
+    projectId: FIREBASE_PROJECT_ID,
+    databaseId: FIREBASE_DATABASE_ID,
+    pacificDateKey: snap.pacificDateKey,
+    istDateKey: snap.istDateKey,
+    monthKey: snap.monthKey,
+    nextPacificResetIso: getNextPacificMidnightIsoServer(),
+    nextMonthResetIso: getNextMonthStartIsoServer(),
+    serverReadsToday: snap.serverReadsToday,
+    serverWritesToday: snap.serverWritesToday,
+    serverDeletesToday: snap.serverDeletesToday,
+    serverReadsMonth: snap.serverReadsMonth,
+    serverWritesMonth: snap.serverWritesMonth,
+    serverDeletesMonth: snap.serverDeletesMonth,
+    serverApproxBytesMonth: snap.serverApproxBytesMonth,
+    authVerificationsToday: snap.authVerificationsToday,
+    authAdminOpsToday: snap.authAdminOpsToday,
+    authUsersCount,
+    authProvidersBreakdown,
+    authUsersSource,
+    byRouteCollection: snap.byRouteCollection,
+    lastUpdatedAt: snap.lastUpdatedAt,
+  });
+});
+
+app.post('/api/admin/firebase-usage/reset', async (req, res) => {
+  const verified = await verifyBearerAdminRequest(req, req.body?.adminEmail, false, {
+    allowReadOnly: false,
+  });
+  if (!verified.ok) {
+    return res.status(verified.status).json({ error: verified.error });
+  }
+  const snap = resetServerFirebaseUsageSnapshot();
+  return res.json({
+    ok: true,
+    projectId: FIREBASE_PROJECT_ID,
+    databaseId: FIREBASE_DATABASE_ID,
+    pacificDateKey: snap.pacificDateKey,
+    istDateKey: snap.istDateKey,
+    monthKey: snap.monthKey,
+    nextPacificResetIso: getNextPacificMidnightIsoServer(),
+    nextMonthResetIso: getNextMonthStartIsoServer(),
+    serverReadsToday: snap.serverReadsToday,
+    serverWritesToday: snap.serverWritesToday,
+    serverDeletesToday: snap.serverDeletesToday,
+    serverReadsMonth: snap.serverReadsMonth,
+    serverWritesMonth: snap.serverWritesMonth,
+    serverDeletesMonth: snap.serverDeletesMonth,
+    serverApproxBytesMonth: snap.serverApproxBytesMonth,
+    authVerificationsToday: snap.authVerificationsToday,
+    authAdminOpsToday: snap.authAdminOpsToday,
+    authUsersCount: null,
+    authProvidersBreakdown: null,
+    authUsersSource: 'unavailable',
+    byRouteCollection: snap.byRouteCollection,
+    lastUpdatedAt: snap.lastUpdatedAt,
   });
 });
 
@@ -3361,7 +3841,14 @@ app.post('/api/subscription/downgrade', async (req, res) => {
     uid: verifiedUser.uid,
     subscription: freeSub,
     firestoreDoc: fsUserDoc,
-    storedRecord: existing,
+    storedRecord: existing
+      ? {
+          ...existing,
+          verifiedSource: undefined,
+          verifiedOrderId: undefined,
+          verifiedPaymentId: undefined,
+        }
+      : null,
     nowMs,
   });
   subscriptionUsageStore.privateUsers[verifiedUser.uid] = usage;
@@ -3521,12 +4008,15 @@ const adminCopilotTools: FunctionDeclaration[] = [
     },
   },
   {
-    name: 'inspect_utr_requests',
-    description: 'List or summarize pending/recent UPI UTR payment verification requests.',
+    name: 'inspect_razorpay_payments',
+    description: 'List or summarize recent Razorpay payment orders, revenue, failures, and refunds.',
     parameters: {
       type: Type.OBJECT,
       properties: {
-        statusFilter: { type: Type.STRING, enum: ['all', 'pending', 'approved', 'rejected'] },
+        statusFilter: {
+          type: Type.STRING,
+          enum: ['all', 'created', 'attempted', 'paid', 'failed', 'cancelled', 'refunded'],
+        },
       },
     },
   },
@@ -3550,7 +4040,6 @@ const adminCopilotTools: FunctionDeclaration[] = [
             'wallet',
             'ai_tone',
             'killswitch',
-            'apps',
             'users',
             'roles',
             'sessions',
@@ -3560,6 +4049,7 @@ const adminCopilotTools: FunctionDeclaration[] = [
             'popup',
             'audit',
             'health',
+            'firebase_usage',
           ],
         },
       },
@@ -3646,7 +4136,7 @@ const adminCopilotTools: FunctionDeclaration[] = [
   },
   {
     name: 'manage_promo_code',
-    description: 'Create, update, pause/resume, or delete a UPI checkout promo code.',
+    description: 'Create, update, pause/resume, or delete a Razorpay checkout promo code.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -3690,7 +4180,7 @@ const adminCopilotTools: FunctionDeclaration[] = [
   },
   {
     name: 'set_feature_kill_switch',
-    description: 'Enable or pause a major app feature globally via Remote Kill-Switch.',
+    description: 'Enable or pause an active app feature globally via Remote Kill-Switch.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -3698,30 +4188,14 @@ const adminCopilotTools: FunctionDeclaration[] = [
           type: Type.STRING,
           enum: [
             'liveVoiceMode',
-            'appAutomation58',
-            'callSecretary',
             'voiceAlarms',
             'codeVault',
-            'mediaVault',
             'autoHisab',
           ],
         },
         enabled: { type: Type.BOOLEAN },
       },
       required: ['featureKey', 'enabled'],
-    },
-  },
-  {
-    name: 'set_master_app_switch',
-    description: 'Globally turn ON or OFF a specific app or all 58 apps in the Admin 58-App Hub.',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        appName: { type: Type.STRING, description: 'Specific app name (or "ALL" if batchScope=all).' },
-        enabled: { type: Type.BOOLEAN },
-        batchScope: { type: Type.STRING, enum: ['single', 'all'] },
-      },
-      required: ['enabled'],
     },
   },
   {
@@ -3787,10 +4261,10 @@ LIVE SNAPSHOT:
 ${snapshotJson}
 
 Rules:
-- For analytics/status questions (like "aaj sabse zyada aur sabse kam token kisne kharch kiya?", "pending UTR kitne hain?", "revenue kya hai?"), inspect the snapshot carefully (and/or call inspect_daily_token_stats / inspect_utr_requests) and quote exact names/emails, numbers, and IST date. Note both the lowest active spender (>0 tokens today) AND count of 0-token registered users when relevant.
-- ${isReadOnly ? 'READ-ONLY ACCESS: This admin has Read-Only permissions and CANNOT modify settings, prices, plans, keys, or users. Politely explain if asked to mutate anything.' : 'For offer/action commands (e.g., "aaj 2000 token ka offer chalu kar do", "banner lagao", "Zomato global off kar do", "price badal do", "user ko ban/upgrade karo"), call the matching tool(s)! All state-modifying actions will automatically be shown to the admin as Confirm/Cancel cards before execution.'}
+- For analytics/status questions (like "aaj sabse zyada aur sabse kam token kisne kharch kiya?", "payment status kya hai?", "revenue kya hai?", "Firebase free tier reads aur writes kitne hue?"), inspect the snapshot carefully — including \`firebaseFreeTier\` for daily Spark reads/writes/deletes, active listeners, cache-less deliveries, and Auth MAU caps — (and/or call inspect_daily_token_stats / inspect_razorpay_payments / navigate_admin_tab with tabId "firebase_usage") and quote exact names/emails, numbers, and IST/Pacific dates. Note both the lowest active spender (>0 tokens today) AND count of 0-token registered users when relevant.
+- ${isReadOnly ? 'READ-ONLY ACCESS: This admin has Read-Only permissions and CANNOT modify settings, prices, plans, keys, or users. Politely explain if asked to mutate anything.' : 'For offer/action commands (e.g., "aaj 2000 token ka offer chalu kar do", "banner lagao", "live voice off kar do", "price badal do", "user ko ban/upgrade karo"), call the matching tool(s)! All state-modifying actions will automatically be shown to the admin as Confirm/Cancel cards before execution.'}
 - Only Founder Super Admin (${PRIMARY_ADMIN_EMAIL}) can mutate Gemini API Key Vault or Admin Roles; if a non-founder asks, explain that politely and skip key/role mutation tools.
-- Never invent user emails or UTR numbers not present in the snapshot.`;
+- Never invent user emails, Order IDs, or Payment IDs not present in the snapshot.`;
 
     const chatContents: Array<{ role: string; parts: Array<Record<string, unknown>> }> = [];
     if (Array.isArray(history)) {
@@ -3814,7 +4288,9 @@ Rules:
     const tokenStats = (snapObj.tokenStats && typeof snapObj.tokenStats === 'object'
       ? snapObj.tokenStats
       : {}) as Record<string, unknown>;
-    const pendingUtrs = Array.isArray(snapObj.pendingUtrs) ? snapObj.pendingUtrs : [];
+    const razorpayStats = (snapObj.razorpayStats && typeof snapObj.razorpayStats === 'object'
+      ? snapObj.razorpayStats
+      : buildAdminRazorpayMetrics({ ledgerStore: razorpayLedgerStore })) as Record<string, unknown>;
 
     const proposedActions: Array<{
       id: string;
@@ -3828,7 +4304,7 @@ Rules:
 
     const readOnlyAllowedTools = new Set([
       'inspect_daily_token_stats',
-      'inspect_utr_requests',
+      'inspect_razorpay_payments',
       'navigate_admin_tab',
       'export_admin_csv',
     ]);
@@ -3866,12 +4342,12 @@ Rules:
               response: { status: 'ok', tokenStats },
             },
           });
-        } else if (call.name === 'inspect_utr_requests') {
+        } else if (call.name === 'inspect_razorpay_payments') {
           toolParts.push({
             functionResponse: {
               id: call.id,
               name: call.name,
-              response: { status: 'ok', pendingUtrs },
+              response: { status: 'ok', razorpayStats },
             },
           });
         } else if (call.name === 'navigate_admin_tab') {
@@ -3991,11 +4467,6 @@ Rules:
             set_feature_kill_switch: {
               title: `Feature Switch: ${String(args.featureKey || '')} -> ${args.enabled ? 'ON' : 'OFF'}`,
               summary: `Set global feature "${String(args.featureKey || '')}" to ${args.enabled ? 'ON' : 'PAUSED'}.`,
-              risk: 'high',
-            },
-            set_master_app_switch: {
-              title: `58-App Hub Master: ${args.batchScope === 'all' ? 'All 58 Apps' : String(args.appName || '')} -> ${args.enabled ? 'ON' : 'OFF'}`,
-              summary: `Set ${args.batchScope === 'all' ? 'ALL 58 apps' : String(args.appName || '')} globally to ${args.enabled ? 'ON' : 'OFF'}.`,
               risk: 'high',
             },
             set_ai_behavior: {
@@ -4155,14 +4626,14 @@ app.post('/api/agent', async (req, res) => {
       .map(([name]) => name);
 
     const activeAgentTools = agentTools.filter((t) => {
-      if (verifiedUser.isFounder) return true;
       if (
-        liveFeatureKillSwitch.appAutomation58 === false &&
-        (t.name === 'trigger_android_os_action' || t.name === 'cross_app_step_command')
+        t.name === 'trigger_android_os_action' ||
+        t.name === 'cross_app_step_command' ||
+        t.name === 'generate_image_in_chat'
       ) {
         return false;
       }
-      if (liveFeatureKillSwitch.voiceAlarms === false && t.name === 'schedule_voice_alarm') {
+      if (!verifiedUser.isFounder && liveFeatureKillSwitch.voiceAlarms === false && t.name === 'schedule_voice_alarm') {
         return false;
       }
       return true;
@@ -4208,6 +4679,7 @@ app.post('/api/agent', async (req, res) => {
       const toolsOut = await processAgentToolCalls({
         fnCalls,
         message,
+        history,
         enabledApps,
       });
 
@@ -4289,80 +4761,81 @@ app.post('/api/agent', async (req, res) => {
 
 // Real-Time SSE Streaming Agent Endpoint (Fast ChatGPT-Style Streaming + In-Chat Images + Tool Calls)
 app.post('/api/agent/stream', async (req, res) => {
-  const verifiedUser = await verifyBearerUserRequest(req);
-  if (!verifiedUser.ok) {
-    return res.status(verifiedUser.status).json({
-      error: verifiedUser.error,
-      ...(verifiedUser.code ? { code: verifiedUser.code, title: verifiedUser.title } : {}),
-    });
-  }
-
-  const {
-    message,
-    history = [],
-    voiceLanguage = 'hinglish',
-    enabledApps = {},
-    mode = 'chat',
-    attachedImage,
-  } = req.body ?? {};
-
-  if (!message || typeof message !== 'string') {
-    return res.status(400).json({ error: 'Message text is required.' });
-  }
-
-  const nowMs = Date.now();
-  const { fsUserDoc, effectiveSub } = await resolveAuthenticatedSubscriptionContext(
-    verifiedUser,
-    nowMs
-  );
-  if (effectiveSub.isSuspended) {
-    return res.status(403).json({
-      error: effectiveSub.suspendedReason || 'Your account has been suspended by the administrator.',
-    });
-  }
-
-  const quotaOutcome = checkAndConsumeSubscriptionQuota({
-    store: subscriptionUsageStore,
-    uid: verifiedUser.uid,
-    firestoreDoc: fsUserDoc,
-    policy: liveQuotaConfig,
-    nowMs,
-  });
-  if (!quotaOutcome.result.allowed) {
-    recordSecurityEvent('quota_blocked', `Stream quota reached`, verifiedUser.email || verifiedUser.uid);
-    return res.status(429).json(quotaOutcome.result);
-  }
-
-  const authoritativePlan = quotaOutcome.subscription.activePlan;
-  if (!quotaOutcome.result.usedWalletCredit) {
-    void syncUsageToFirestoreViaRest({
-      projectId: FIREBASE_PROJECT_ID,
-      databaseId: FIREBASE_DATABASE_ID,
-      uid: verifiedUser.uid,
-      bearerToken: verifiedUser.bearerToken,
-      usage: quotaOutcome.result.usage,
-    });
-  }
-
-  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-transform');
-  res.setHeader('Connection', 'keep-alive');
-  res.setHeader('X-Accel-Buffering', 'no');
-  res.flushHeaders?.();
-
+  let sseHeadersOpened = false;
   let clientClosed = false;
-  res.on('close', () => {
-    if (!res.writableEnded) {
-      clientClosed = true;
-    }
-  });
-
   const sendEvent = (event: Record<string, unknown>) => {
     if (clientClosed || res.writableEnded) return;
     res.write(`data: ${JSON.stringify(event)}\n\n`);
   };
 
   try {
+    const verifiedUser = await verifyBearerUserRequest(req);
+    if (!verifiedUser.ok) {
+      return res.status(verifiedUser.status).json({
+        error: verifiedUser.error,
+        ...(verifiedUser.code ? { code: verifiedUser.code, title: verifiedUser.title } : {}),
+      });
+    }
+
+    const {
+      message,
+      history = [],
+      voiceLanguage = 'hinglish',
+      enabledApps = {},
+      mode = 'chat',
+      attachedImage,
+    } = req.body ?? {};
+
+    if (!message || typeof message !== 'string') {
+      return res.status(400).json({ error: 'Message text is required.' });
+    }
+
+    const nowMs = Date.now();
+    const { fsUserDoc, effectiveSub } = await resolveAuthenticatedSubscriptionContext(
+      verifiedUser,
+      nowMs
+    );
+    if (effectiveSub.isSuspended) {
+      return res.status(403).json({
+        error: effectiveSub.suspendedReason || 'Your account has been suspended by the administrator.',
+      });
+    }
+
+    const quotaOutcome = checkAndConsumeSubscriptionQuota({
+      store: subscriptionUsageStore,
+      uid: verifiedUser.uid,
+      firestoreDoc: fsUserDoc,
+      policy: liveQuotaConfig,
+      nowMs,
+    });
+    if (!quotaOutcome.result.allowed) {
+      recordSecurityEvent('quota_blocked', `Stream quota reached`, verifiedUser.email || verifiedUser.uid);
+      return res.status(429).json(quotaOutcome.result);
+    }
+
+    const authoritativePlan = quotaOutcome.subscription.activePlan;
+    if (!quotaOutcome.result.usedWalletCredit) {
+      void syncUsageToFirestoreViaRest({
+        projectId: FIREBASE_PROJECT_ID,
+        databaseId: FIREBASE_DATABASE_ID,
+        uid: verifiedUser.uid,
+        bearerToken: verifiedUser.bearerToken,
+        usage: quotaOutcome.result.usage,
+      }).catch(() => undefined);
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+    sseHeadersOpened = true;
+
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+      }
+    });
     if (mode === 'image') {
       sendEvent({
         type: 'status',
@@ -4414,14 +4887,14 @@ app.post('/api/agent/stream', async (req, res) => {
     });
 
     const activeAgentTools = agentTools.filter((t) => {
-      if (verifiedUser.isFounder) return true;
       if (
-        liveFeatureKillSwitch.appAutomation58 === false &&
-        (t.name === 'trigger_android_os_action' || t.name === 'cross_app_step_command')
+        t.name === 'trigger_android_os_action' ||
+        t.name === 'cross_app_step_command' ||
+        t.name === 'generate_image_in_chat'
       ) {
         return false;
       }
-      if (liveFeatureKillSwitch.voiceAlarms === false && t.name === 'schedule_voice_alarm') {
+      if (!verifiedUser.isFounder && liveFeatureKillSwitch.voiceAlarms === false && t.name === 'schedule_voice_alarm') {
         return false;
       }
       return true;
@@ -4573,6 +5046,7 @@ app.post('/api/agent/stream', async (req, res) => {
     } = await processAgentToolCalls({
       fnCalls: collectedFnCalls,
       message,
+      history,
       enabledApps,
       onStatusStep: (step) => sendEvent({ type: 'status', step }),
       onImageGenerated: (image) => sendEvent({ type: 'image', image }),
@@ -4693,6 +5167,9 @@ app.post('/api/agent/stream', async (req, res) => {
       recordServerError('/api/agent/stream', classification.status, err);
     } else {
       console.warn(`Gemini Agent Stream Notice (${classification.status}):`, friendly);
+    }
+    if (!sseHeadersOpened && !res.headersSent) {
+      return res.status(classification.status).json({ error: msg });
     }
     sendEvent({ type: 'error', error: msg });
     return res.end();
@@ -5346,157 +5823,15 @@ Return valid JSON matching the schema.`,
   }
 });
 
-// Direct UPI & QR Code Payment Configuration (Zero third-party gateway)
-const DEFAULT_UPI_VPA = '9580065311@ptyes';
-const DEFAULT_UPI_MERCHANT_NAME = 'Zeeshan';
+// ============================================================================
+// Official Razorpay Payment Gateway Endpoints (Sandbox Test & Live Ready)
+// ============================================================================
 
-function resolveUpiMerchant() {
-  const upiVpa = (
-    process.env.UPI_MERCHANT_VPA ||
-    process.env.VITE_UPI_VPA ||
-    DEFAULT_UPI_VPA
-  ).trim();
-  const merchantName = (
-    process.env.UPI_MERCHANT_NAME ||
-    process.env.VITE_UPI_MERCHANT_NAME ||
-    DEFAULT_UPI_MERCHANT_NAME
-  ).trim();
-  return {
-    upiVpa,
-    merchantName,
-    isPlaceholderVpa: !upiVpa || upiVpa.includes('YOUR_UPI_ID'),
-  };
-}
-
-function buildDirectUpiUri(params: {
-  vpa: string;
-  merchantName: string;
-  amountInr: number;
-  transactionNote: string;
-  transactionRef: string;
-}): string {
-  const qs = new URLSearchParams({
-    pa: params.vpa,
-    pn: params.merchantName,
-    am: params.amountInr.toFixed(2),
-    cu: 'INR',
-    tn: params.transactionNote,
-    tr: params.transactionRef,
-  });
-  return `upi://pay?${qs.toString()}`;
-}
-
-interface AuthoritativePaymentSettings {
-  upiVpa: string;
-  merchantName: string;
-  paymentsEnabled: boolean;
-  qrMode: 'dynamic' | 'custom';
-  customQrUrl?: string;
-}
-
-async function fetchAuthoritativePaymentSettings(
-  bearerToken: string
-): Promise<AuthoritativePaymentSettings> {
-  const fallback = resolveUpiMerchant();
-  const base: AuthoritativePaymentSettings = {
-    upiVpa: fallback.upiVpa,
-    merchantName: fallback.merchantName,
-    paymentsEnabled: true,
-    qrMode: 'dynamic',
-  };
-  try {
-    const dbName = FIREBASE_DATABASE_ID || '(default)';
-    const cfgUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      FIREBASE_PROJECT_ID
-    )}/databases/${encodeURIComponent(dbName)}/documents/config/paymentSettings`;
-    const resp = await fetch(cfgUrl, {
-      headers: { Authorization: `Bearer ${bearerToken}` },
-      signal: AbortSignal.timeout(3500),
-    });
-    if (!resp.ok) return base;
-    const rawText = await resp.text();
-    if (!rawText.trim()) return base;
-    const parsed = JSON.parse(rawText) as {
-      fields?: Record<
-        string,
-        {
-          booleanValue?: boolean;
-          stringValue?: string;
-        }
-      >;
-    };
-    const f = parsed?.fields;
-    if (!f) return base;
-    const fsVpa = typeof f.upiVpa?.stringValue === 'string' ? f.upiVpa.stringValue.trim().slice(0, 120) : '';
-    const fsName =
-      typeof f.merchantName?.stringValue === 'string'
-        ? f.merchantName.stringValue.trim().slice(0, 120)
-        : '';
-    const fsEnabled =
-      typeof f.paymentsEnabled?.booleanValue === 'boolean' ? f.paymentsEnabled.booleanValue : true;
-    const fsQrMode = f.qrMode?.stringValue === 'custom' ? 'custom' : 'dynamic';
-    const fsCustomQrUrl =
-      typeof f.customQrUrl?.stringValue === 'string' ? f.customQrUrl.stringValue.trim().slice(0, 2000) : '';
-
-    return {
-      upiVpa: fsVpa.length > 2 ? fsVpa : base.upiVpa,
-      merchantName: fsName.length > 0 ? fsName : base.merchantName,
-      paymentsEnabled: fsEnabled,
-      qrMode: fsQrMode,
-      ...(fsCustomQrUrl ? { customQrUrl: fsCustomQrUrl } : {}),
-    };
-  } catch {
-    return base;
-  }
-}
-
-app.get('/api/payments/config', async (req, res) => {
-  const merchant = resolveUpiMerchant();
-  const authHeader = req.headers.authorization;
-  const bearerToken =
-    typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
-      ? authHeader.slice(7).trim()
-      : '';
-
-  if (bearerToken) {
-    try {
-      const authSettings = await fetchAuthoritativePaymentSettings(bearerToken);
-      return res.json({
-        ok: true,
-        paymentMode: 'direct_upi_qr',
-        upiVpa: authSettings.upiVpa,
-        merchantName: authSettings.merchantName,
-        paymentsEnabled: authSettings.paymentsEnabled,
-        qrMode: authSettings.qrMode,
-        ...(authSettings.customQrUrl ? { customQrUrl: authSettings.customQrUrl } : {}),
-        isPlaceholderVpa: !authSettings.upiVpa || authSettings.upiVpa.includes('YOUR_UPI_ID'),
-        supportedPlans: {
-          pro: { amountInr: PLAN_PRICING_PAISE.pro.amountInr, modelId: PLAN_PRICING_PAISE.pro.modelId },
-          ultra: { amountInr: PLAN_PRICING_PAISE.ultra.amountInr, modelId: PLAN_PRICING_PAISE.ultra.modelId },
-        },
-      });
-    } catch {
-      // Fall through to env merchant fallback
-    }
-  }
-
-  return res.json({
-    ok: true,
-    paymentMode: 'direct_upi_qr',
-    upiVpa: merchant.upiVpa,
-    merchantName: merchant.merchantName,
-    paymentsEnabled: true,
-    qrMode: 'dynamic',
-    isPlaceholderVpa: merchant.isPlaceholderVpa,
-    supportedPlans: {
-      pro: { amountInr: PLAN_PRICING_PAISE.pro.amountInr, modelId: PLAN_PRICING_PAISE.pro.modelId },
-      ultra: { amountInr: PLAN_PRICING_PAISE.ultra.amountInr, modelId: PLAN_PRICING_PAISE.ultra.modelId },
-    },
-  });
+app.get('/api/payments/razorpay/config', async (_req, res) => {
+  return res.json(buildRazorpayPublicConfig(razorpayLedgerStore.settings));
 });
 
-// Generate Direct UPI Payment Intent URI & QR payload for Pro or Ultra Pro
-app.post('/api/payments/upi-intent', async (req, res) => {
+app.post('/api/payments/razorpay/order', async (req, res) => {
   try {
     const verifiedUser = await verifyBearerUserRequest(req);
     if (!verifiedUser.ok) {
@@ -5505,213 +5840,1176 @@ app.post('/api/payments/upi-intent', async (req, res) => {
         ...(verifiedUser.code ? { code: verifiedUser.code, title: verifiedUser.title } : {}),
       });
     }
-    const { plan, promoCode, isRenewal } = req.body ?? {};
+
+    const { plan, promoCode, isRenewal, userName, userPhone } = req.body ?? {};
     if (plan !== 'pro' && plan !== 'ultra') {
-      return res.status(400).json({ error: 'Only paid plans (pro, ultra) generate a UPI payment link.' });
+      return res.status(400).json({ error: 'Only paid plans (pro, ultra) support Razorpay checkout.' });
     }
+    const requestedPlan: 'pro' | 'ultra' = plan;
 
-    const authSettings = await fetchAuthoritativePaymentSettings(verifiedUser.bearerToken);
-    if (!authSettings.paymentsEnabled) {
+    const creds = resolveRazorpayCredentials(razorpayLedgerStore.settings);
+    if (!creds.paymentsEnabled) {
       return res.status(403).json({
-        error: 'Payments are temporarily paused by the administrator. Free plan remains available.',
+        error: 'Payments are temporarily paused by the administrator. Free plan remains active.',
       });
     }
-
-    const pricing = PLAN_PRICING_PAISE[plan as 'pro' | 'ultra'];
-    const resolvedVpa = authSettings.upiVpa;
-    const resolvedName = authSettings.merchantName;
-    if (!resolvedVpa || resolvedVpa.includes('YOUR_UPI_ID')) {
+    if (!creds.configured) {
       return res.status(503).json({
-        error: 'Merchant UPI ID (VPA) is not configured yet. Please contact the administrator.',
+        error:
+          creds.configWarning ||
+          `Razorpay ${creds.mode === 'live' ? 'Live' : 'Test Mode'} credentials are not configured on backend.`,
       });
     }
 
-    // Server-side authoritative pricing: always starts from locked permanent price (₹399 Pro / ₹599 Ultra)
-    // and only discounts if promoCode validates against Firestore /promoCodes
-    let resolvedAmount = pricing.amountInr;
-    let appliedPromoCode: string | undefined;
-    let appliedDiscountPercent = 0;
-
-    if (typeof promoCode === 'string' && promoCode.trim().length >= 2) {
-      const cleanPromo = promoCode
-        .trim()
-        .toUpperCase()
-        .replace(/[^A-Z0-9_-]/g, '')
-        .slice(0, 32);
-      if (cleanPromo.length >= 2) {
-        const dbName = FIREBASE_DATABASE_ID || '(default)';
-        const promoUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-          FIREBASE_PROJECT_ID
-        )}/databases/${encodeURIComponent(dbName)}/documents/promoCodes/${encodeURIComponent(cleanPromo)}`;
-        const promoResp = await fetch(promoUrl, {
-          headers: { Authorization: `Bearer ${verifiedUser.bearerToken}` },
-          signal: AbortSignal.timeout(3500),
-        }).catch(() => null);
-        if (promoResp && promoResp.ok) {
-          const promoText = await promoResp.text().catch(() => '');
-          let pDoc: {
-            fields?: Record<
-              string,
-              {
-                booleanValue?: boolean;
-                stringValue?: string;
-                integerValue?: string;
-                doubleValue?: number;
-              }
-            >;
-          } | null = null;
-          if (promoText.trim()) {
-            try {
-              pDoc = JSON.parse(promoText);
-            } catch {
-              pDoc = null;
-            }
-          }
-          const f = pDoc?.fields;
-          const isActive = f?.active?.booleanValue === true;
-          const validUntil = f?.validUntil?.stringValue || '';
-          const appPlans = f?.applicablePlans?.stringValue || 'all';
-          const pct = Number(f?.discountPercent?.doubleValue ?? f?.discountPercent?.integerValue ?? 0);
-          const maxRedemptions = Number(f?.maxRedemptions?.doubleValue ?? f?.maxRedemptions?.integerValue ?? 0);
-          const redemptionsCount = Number(
-            f?.redemptionsCount?.doubleValue ?? f?.redemptionsCount?.integerValue ?? 0
-          );
-          const withinRedemptionCap = maxRedemptions <= 0 || redemptionsCount < maxRedemptions;
-          const todayKey = new Date().toISOString().slice(0, 10);
-          if (
-            isActive &&
-            withinRedemptionCap &&
-            (!validUntil || validUntil >= todayKey) &&
-            (appPlans === 'all' || appPlans === plan) &&
-            pct >= 1 &&
-            pct <= 95
-          ) {
-            appliedPromoCode = cleanPromo;
-            appliedDiscountPercent = Math.round(pct);
-            resolvedAmount = Math.max(1, Math.round(pricing.amountInr * (1 - appliedDiscountPercent / 100)));
-          }
-        }
-      }
+    const nowMs = Date.now();
+    const { fsUserDoc, effectiveSub } = await resolveAuthenticatedSubscriptionContext(
+      verifiedUser,
+      nowMs
+    );
+    if (effectiveSub.isSuspended) {
+      return res.status(403).json({
+        error: effectiveSub.suspendedReason || 'Suspended accounts cannot purchase subscriptions.',
+      });
     }
 
-    const nonce = crypto.randomBytes(2).toString('hex').toUpperCase();
-    const transactionRef = `AMP_UPI_${plan.toUpperCase()}_${Date.now()}_${nonce}`;
-    const transactionNote = `${plan === 'ultra' ? 'Ultra Pro' : 'Pro'} ${isRenewal ? 'Renewal' : 'Subscription'}`;
+    const promo = await fetchPromoCodeFromFirestore({
+      projectId: FIREBASE_PROJECT_ID,
+      databaseId: FIREBASE_DATABASE_ID,
+      bearerToken: verifiedUser.bearerToken,
+      promoCode: typeof promoCode === 'string' ? promoCode : undefined,
+    });
 
-    const upiUri = buildDirectUpiUri({
-      vpa: resolvedVpa,
-      merchantName: resolvedName,
-      amountInr: resolvedAmount,
-      transactionNote,
-      transactionRef,
+    const client = createOfficialRazorpayClient(creds.keyId, creds.keySecret);
+    const order = await createRazorpayOrderRecord({
+      ledgerStore: razorpayLedgerStore,
+      client,
+      mode: creds.mode,
+      uid: verifiedUser.uid,
+      userEmail: verifiedUser.email || fsUserDoc?.email || '',
+      userName:
+        (typeof userName === 'string' && userName.trim().slice(0, 80)) ||
+        verifiedUser.email?.split('@')[0] ||
+        'AI Memory Pass User',
+      userPhone: typeof userPhone === 'string' ? userPhone.trim().slice(0, 20) : undefined,
+      currentPlan: effectiveSub.activePlan,
+      requestedPlan,
+      promo,
+      isRenewal: Boolean(isRenewal),
+      nowMs,
     });
 
     return res.json({
       ok: true,
-      plan,
-      uid: verifiedUser.uid,
-      amountInr: resolvedAmount,
-      amountFormatted: resolvedAmount.toFixed(2),
-      baseAmountInr: pricing.amountInr,
-      promoCode: appliedPromoCode,
-      discountPercent: appliedDiscountPercent,
-      modelId: pricing.modelId,
-      upiVpa: resolvedVpa,
-      merchantName: resolvedName,
-      qrMode: authSettings.qrMode,
-      ...(authSettings.customQrUrl ? { customQrUrl: authSettings.customQrUrl } : {}),
-      isPlaceholderVpa: false,
-      transactionRef,
-      upiUri,
-      billingPeriodDays: 30,
+      mode: creds.mode,
+      keyId: creds.keyId,
+      merchantName: creds.merchantName,
+      order,
+      checkoutOptions: {
+        key: creds.keyId,
+        amount: order.amountPaise,
+        currency: order.currency,
+        name: creds.merchantName,
+        description: `${PLAN_CATALOG[requestedPlan].name} · 30 Days`,
+        order_id: order.orderId,
+        prefill: {
+          name: order.userName,
+          email: order.userEmail,
+          ...(order.userPhone ? { contact: order.userPhone } : {}),
+        },
+        notes: order.notes || {},
+      },
     });
   } catch (err) {
-    console.error('UPI intent generation error:', err);
-    recordServerError('/api/payments/upi-intent', 500, err);
+    console.error('[Razorpay Order] Creation error:', err);
+    recordServerError('/api/payments/razorpay/order', 500, err);
     return res.status(500).json({
-      error: err instanceof Error ? err.message : 'Unable to generate UPI intent URI.',
+      error: err instanceof Error ? err.message : 'Unable to create Razorpay payment order.',
     });
   }
 });
 
-// Direct client confirmation stub disabled; upgrades require Finance/Super Admin UTR verification
-app.post('/api/payments/confirm-upi', (_req, res) => {
-  return res.status(410).json({
-    error: 'Direct client confirmation is disabled. Submit your UPI Reference / UTR number for verified Admin approval.',
+app.post('/api/payments/razorpay/verify', async (req, res) => {
+  try {
+    const verifiedUser = await verifyBearerUserRequest(req);
+    if (!verifiedUser.ok) {
+      return res.status(verifiedUser.status).json({
+        error: verifiedUser.error,
+        ...(verifiedUser.code ? { code: verifiedUser.code, title: verifiedUser.title } : {}),
+      });
+    }
+
+    const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body ?? {};
+    if (
+      typeof razorpay_order_id !== 'string' ||
+      !razorpay_order_id.trim() ||
+      typeof razorpay_payment_id !== 'string' ||
+      !razorpay_payment_id.trim() ||
+      typeof razorpay_signature !== 'string' ||
+      !razorpay_signature.trim()
+    ) {
+      return res.status(400).json({
+        error: 'razorpay_order_id, razorpay_payment_id, and razorpay_signature are required.',
+      });
+    }
+
+    const creds = resolveRazorpayCredentials(razorpayLedgerStore.settings);
+    if (!creds.configured) {
+      return res.status(503).json({
+        error: creds.configWarning || 'Razorpay backend keys are not configured.',
+      });
+    }
+
+    const nowMs = Date.now();
+    const client = createOfficialRazorpayClient(creds.keyId, creds.keySecret);
+    const verifiedResult = await finalizeVerifiedRazorpayPayment({
+      ledgerStore: razorpayLedgerStore,
+      subscriptionStore: subscriptionUsageStore,
+      orderId: razorpay_order_id,
+      paymentId: razorpay_payment_id,
+      signature: razorpay_signature,
+      keySecret: creds.keySecret,
+      client,
+      expectedUid: verifiedUser.uid,
+      nowMs,
+    });
+
+    if (!verifiedResult.ok) {
+      recordSecurityEvent(
+        'payment_rejected',
+        `Razorpay verify failed (${razorpay_order_id}): ${verifiedResult.error}`,
+        verifiedUser.email || verifiedUser.uid
+      );
+      return res.status(verifiedResult.status).json({ error: verifiedResult.error });
+    }
+
+    const { fsUserDoc, effectiveSub } = await resolveAuthenticatedSubscriptionContext(
+      verifiedUser,
+      nowMs
+    );
+    const usage = reconcileUsageCounters({
+      uid: verifiedUser.uid,
+      subscription: effectiveSub,
+      firestoreDoc: fsUserDoc,
+      storedRecord: subscriptionUsageStore.privateUsers[verifiedUser.uid] ?? null,
+      nowMs,
+    });
+    const snapshot = buildSubscriptionSnapshot({
+      subscription: effectiveSub,
+      usage,
+      policy: liveQuotaConfig,
+      nowMs,
+    });
+
+    return res.json({
+      ok: true,
+      alreadyProcessed: verifiedResult.alreadyProcessed,
+      order: verifiedResult.order,
+      activation: verifiedResult.activation,
+      subscription: snapshot,
+    });
+  } catch (err) {
+    console.error('[Razorpay Verify] Error:', err);
+    recordServerError('/api/payments/razorpay/verify', 500, err);
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Unable to verify Razorpay payment.',
+    });
+  }
+});
+
+app.post('/api/payments/razorpay/cancel-or-fail', async (req, res) => {
+  const verifiedUser = await verifyBearerUserRequest(req);
+  if (!verifiedUser.ok) {
+    return res.status(verifiedUser.status).json({ error: verifiedUser.error });
+  }
+  const { orderId, outcome, paymentId, errorCode, errorReason, errorDescription } = req.body ?? {};
+  if (typeof orderId !== 'string' || !orderId.trim() || (outcome !== 'failed' && outcome !== 'cancelled')) {
+    return res.status(400).json({ error: 'Valid orderId and outcome (failed | cancelled) required.' });
+  }
+
+  const updated = recordOrderFailureOrCancellation({
+    ledgerStore: razorpayLedgerStore,
+    orderId,
+    uid: verifiedUser.uid,
+    outcome,
+    paymentId: typeof paymentId === 'string' ? paymentId : undefined,
+    errorCode: typeof errorCode === 'string' ? errorCode : undefined,
+    errorReason: typeof errorReason === 'string' ? errorReason : undefined,
+    errorDescription: typeof errorDescription === 'string' ? errorDescription : undefined,
+  });
+
+  if (!updated.ok) {
+    return res.status(404).json({ error: updated.error || 'Order not found.' });
+  }
+  if (outcome === 'failed') {
+    recordSecurityEvent(
+      'payment_rejected',
+      `Checkout payment failed for ${orderId}: ${errorReason || errorCode || 'failed'}`,
+      verifiedUser.email || verifiedUser.uid
+    );
+  }
+  return res.json({ ok: true, order: updated.order });
+});
+
+app.get('/api/payments/razorpay/order-status', async (req, res) => {
+  const verifiedUser = await verifyBearerUserRequest(req);
+  if (!verifiedUser.ok) {
+    return res.status(verifiedUser.status).json({ error: verifiedUser.error });
+  }
+  const orderId = typeof req.query.orderId === 'string' ? req.query.orderId.trim() : '';
+  if (!orderId) {
+    const userOrders = Object.values(razorpayLedgerStore.orders)
+      .filter((o) => o.uid === verifiedUser.uid)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 20);
+    return res.json({ ok: true, orders: userOrders });
+  }
+  const order = razorpayLedgerStore.orders[orderId];
+  if (!order || order.uid !== verifiedUser.uid) {
+    return res.status(404).json({ error: 'Order not found.' });
+  }
+  return res.json({ ok: true, order });
+});
+
+app.get('/api/admin/payments/razorpay', async (req, res) => {
+  const adminEmailParam =
+    typeof req.query.adminEmail === 'string' ? req.query.adminEmail : '';
+  const verified = await verifyBearerAdminRequest(req, adminEmailParam, false, {
+    allowReadOnly: true,
+    allowedRoles: ['super_admin', 'admin', 'finance_admin', 'support_admin', 'readonly_admin'],
+  });
+  if (!verified.ok) {
+    return res.status(verified.status).json({ error: verified.error });
+  }
+
+  const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+  const statusFilter =
+    typeof req.query.status === 'string'
+      ? (req.query.status as RazorpayOrderStatus | 'all')
+      : 'all';
+  const planFilter =
+    typeof req.query.plan === 'string'
+      ? (req.query.plan as 'all' | 'pro' | 'ultra')
+      : 'all';
+  const modeFilter =
+    typeof req.query.mode === 'string'
+      ? (req.query.mode as 'all' | PaymentGatewayMode)
+      : 'all';
+  const dateFromMs =
+    typeof req.query.dateFrom === 'string' && req.query.dateFrom
+      ? Date.parse(`${req.query.dateFrom}T00:00:00.000Z`) || undefined
+      : undefined;
+  const dateToMs =
+    typeof req.query.dateTo === 'string' && req.query.dateTo
+      ? Date.parse(`${req.query.dateTo}T23:59:59.999Z`) || undefined
+      : undefined;
+
+  const metrics = buildAdminRazorpayMetrics({
+    ledgerStore: razorpayLedgerStore,
+    search,
+    statusFilter,
+    planFilter,
+    modeFilter,
+    dateFromMs,
+    dateToMs,
+  });
+
+  return res.json({
+    ok: true,
+    config: buildRazorpayPublicConfig(razorpayLedgerStore.settings),
+    ...metrics,
   });
 });
 
-// Authorized Admin UTR approval/rejection server ledger sync
-app.post('/api/payments/admin-verify', async (req, res) => {
-  const { adminEmail, targetUid, decision, plan, utrNumber } = req.body ?? {};
+app.post('/api/admin/payments/razorpay/refresh', async (req, res) => {
+  const { adminEmail, orderId } = req.body ?? {};
   const verified = await verifyBearerAdminRequest(req, adminEmail, false, {
     allowedRoles: ['super_admin', 'admin', 'finance_admin'],
   });
   if (!verified.ok) {
     return res.status(verified.status).json({ error: verified.error });
   }
-  const cleanUid = typeof targetUid === 'string' ? targetUid.trim() : '';
-  if (!cleanUid || !/^[a-zA-Z0-9_-]{3,128}$/.test(cleanUid)) {
-    return res.status(400).json({ error: 'Valid targetUid is required.' });
+  if (typeof orderId !== 'string' || !orderId.trim()) {
+    return res.status(400).json({ error: 'Valid orderId is required.' });
   }
-  const nowMs = Date.now();
-  if (decision === 'reject') {
-    recordSecurityEvent(
-      'payment_rejected',
-      `UTR ${String(utrNumber || 'N/A').slice(0, 64)} rejected for UID ${cleanUid}`,
-      verified.email
-    );
-    const existing = subscriptionUsageStore.privateUsers[cleanUid];
-    if (existing) {
-      existing.activePlan = 'free';
-      existing.subscriptionStatus = 'free';
-      existing.subscriptionExpiresAt = null;
-      existing.billingCycleStart = null;
-      existing.billingCycleEnd = null;
-      existing.updatedAt = nowMs;
-      saveSubscriptionStore(subscriptionUsageStore);
+
+  const creds = resolveRazorpayCredentials(razorpayLedgerStore.settings);
+  if (!creds.configured) {
+    return res.status(503).json({
+      error: creds.configWarning || 'Razorpay keys not configured on backend.',
+    });
+  }
+  try {
+    const client = createOfficialRazorpayClient(creds.keyId, creds.keySecret);
+    const reconciled = await reconcileOrderWithRazorpay({
+      ledgerStore: razorpayLedgerStore,
+      subscriptionStore: subscriptionUsageStore,
+      orderId,
+      keySecret: creds.keySecret,
+      client,
+    });
+    if (!reconciled.ok) {
+      return res.status(400).json({ error: reconciled.error || reconciled.detail });
     }
-    return res.json({ ok: true, decision: 'rejected', uid: cleanUid });
+    return res.json(reconciled);
+  } catch (err) {
+    return res.status(502).json({
+      error: err instanceof Error ? err.message : 'Unable to refresh order from Razorpay.',
+    });
+  }
+});
+
+app.post('/api/admin/payments/razorpay/refund', async (req, res) => {
+  const { adminEmail, orderId, reason } = req.body ?? {};
+  const verified = await verifyBearerAdminRequest(req, adminEmail, false, {
+    allowedRoles: ['super_admin', 'admin', 'finance_admin'],
+  });
+  if (!verified.ok) {
+    return res.status(verified.status).json({ error: verified.error });
+  }
+  if (typeof orderId !== 'string' || !orderId.trim()) {
+    return res.status(400).json({ error: 'Valid orderId is required.' });
   }
 
-  if (decision !== 'approve' || (plan !== 'pro' && plan !== 'ultra')) {
-    return res.status(400).json({ error: 'Valid decision (approve/reject) and paid plan required.' });
+  const creds = resolveRazorpayCredentials(razorpayLedgerStore.settings);
+  if (!creds.configured) {
+    return res.status(503).json({
+      error: creds.configWarning || 'Razorpay credentials not configured on backend.',
+    });
   }
 
-  const prev = subscriptionUsageStore.privateUsers[cleanUid];
-  const isRenewal =
-    prev &&
-    prev.activePlan === plan &&
-    typeof prev.subscriptionExpiresAt === 'number' &&
-    prev.subscriptionExpiresAt > nowMs;
-  const nextExpiresAt = isRenewal
-    ? prev.subscriptionExpiresAt! + SUBSCRIPTION_BILLING_PERIOD_MS
-    : nowMs + SUBSCRIPTION_BILLING_PERIOD_MS;
+  try {
+    const client = createOfficialRazorpayClient(creds.keyId, creds.keySecret);
+    const refundRes = await issueRefundForRazorpayOrder({
+      ledgerStore: razorpayLedgerStore,
+      subscriptionStore: subscriptionUsageStore,
+      orderId,
+      adminEmail: verified.email,
+      reason: typeof reason === 'string' ? reason : undefined,
+      client,
+    });
+    if (!refundRes.ok) {
+      return res.status(refundRes.status).json({ error: refundRes.error });
+    }
+    return res.json({ ok: true, order: refundRes.order });
+  } catch (err) {
+    return res.status(502).json({
+      error: err instanceof Error ? err.message : 'Razorpay refund request failed.',
+    });
+  }
+});
 
-  subscriptionUsageStore.privateUsers[cleanUid] = {
-    uid: cleanUid,
-    activePlan: plan,
-    subscriptionStatus: 'active',
-    subscriptionStartedAt: nowMs,
-    subscriptionExpiresAt: nextExpiresAt,
-    billingCycleStart: nowMs,
-    billingCycleEnd: nowMs + SUBSCRIPTION_BILLING_PERIOD_MS,
-    lastSubscriptionPlan: prev?.activePlan || 'free',
-    dailyUsageDate: prev?.dailyUsageDate || '',
-    dailyMessagesUsed: prev?.dailyMessagesUsed || 0,
-    monthlyUsageKey: `${plan}_cycle_${nowMs}`,
-    monthlyMessagesUsed: 0,
-    updatedAt: nowMs,
+app.post('/api/admin/payments/razorpay/settings', async (req, res) => {
+  const { adminEmail, gatewayMode, paymentsEnabled, merchantName } = req.body ?? {};
+  const verified = await verifyBearerAdminRequest(req, adminEmail, false, {
+    allowedRoles: ['super_admin', 'admin', 'finance_admin'],
+  });
+  if (!verified.ok) {
+    return res.status(verified.status).json({ error: verified.error });
+  }
+
+  if (gatewayMode !== undefined && gatewayMode !== 'sandbox' && gatewayMode !== 'live') {
+    return res.status(400).json({ error: 'gatewayMode must be sandbox or live.' });
+  }
+
+  const nextSettings = {
+    ...razorpayLedgerStore.settings,
+    ...(gatewayMode ? { gatewayMode } : {}),
+    ...(typeof paymentsEnabled === 'boolean' ? { paymentsEnabled } : {}),
+    ...(typeof merchantName === 'string' && merchantName.trim()
+      ? { merchantName: merchantName.trim().slice(0, 100) }
+      : {}),
+    updatedBy: verified.email,
+    updatedAt: Date.now(),
   };
-  saveSubscriptionStore(subscriptionUsageStore);
+
+  if (nextSettings.gatewayMode === 'live') {
+    const liveCheck = resolveRazorpayCredentials(nextSettings);
+    if (!liveCheck.configured || !liveCheck.webhookConfigured) {
+      return res.status(400).json({
+        error:
+          liveCheck.configWarning ||
+          'Cannot switch to LIVE mode until RAZORPAY_LIVE_KEY_ID (rzp_live_*), RAZORPAY_LIVE_KEY_SECRET, and RAZORPAY_LIVE_WEBHOOK_SECRET are configured.',
+      });
+    }
+  }
+
+  razorpayLedgerStore.settings = nextSettings;
+  saveRazorpayStore(razorpayLedgerStore);
 
   return res.json({
     ok: true,
-    decision: 'approved',
-    uid: cleanUid,
-    plan,
-    expiresAt: nextExpiresAt,
+    config: buildRazorpayPublicConfig(razorpayLedgerStore.settings),
   });
+});
+
+app.post('/api/plan-multi-task', async (req, res) => {
+  const verified = await verifyBearerUserRequest(req, {
+    enforceFeatureKey: 'appAutomation58',
+  });
+  if (!verified.ok) {
+    return res.status(verified.status).json({
+      ok: false,
+      code: verified.code,
+      title: verified.title,
+      error: verified.error,
+    });
+  }
+
+  const rawCommand =
+    typeof req.body?.command === 'string' ? req.body.command.trim().slice(0, 500) : '';
+  if (!rawCommand) {
+    return res.status(400).json({ ok: false, error: 'Command is required.' });
+  }
+
+  const nowMs =
+    typeof req.body?.nowMs === 'number' && Number.isFinite(req.body.nowMs)
+      ? req.body.nowMs
+      : Date.now();
+  const tzOffsetMinutes =
+    typeof req.body?.tzOffsetMinutes === 'number' && Number.isFinite(req.body.tzOffsetMinutes)
+      ? req.body.tzOffsetMinutes
+      : -330;
+
+  try {
+    const localTimeIso = new Date(nowMs - tzOffsetMinutes * 60_000).toISOString();
+    const { result } = await executeModelChainWithResilience(
+      [
+        { model: 'gemini-4-hydrogen', modelLabel: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+        { model: 'gemini-3.1-flash-lite', modelLabel: 'gemini-3.1-flash-lite (backup)' },
+      ],
+      async (ai, route) => {
+        const resp = await ai.models.generateContent({
+          model: route.model,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: `Parse this Hindi/Hinglish/English user booking/action command into discrete sub-tasks.
+User local ISO timestamp reference: ${localTimeIso} (epoch ms: ${nowMs}).
+Available 58-app names (choose closest exact match): ${ALL_TARGET_APPS.join(', ')}.
+Command: "${rawCommand}"
+
+Rules:
+- Split multiple tasks (e.g. "ek flight aur ek train") into separate subTasks.
+- Relative offsets like "1 घंटे बाद" / "after 1 hour" override "अभी" -> compute scheduledAt = nowMs + offset.
+- For "कल"/"tomorrow" or "अगले संडे"/"next Sunday" without clock time, default to 09:00 AM local time.
+- NEVER fabricate missing cities or origin/destination; leave missing origin/destination empty string "".
+- Always pick the exact app from the 58-app list (e.g. MakeMyTrip, IRCTC Rail Connect, Ola, Uber, Agoda, Booking.com, RedBus, Zomato, Swiggy).`,
+                },
+              ],
+            },
+          ],
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                summaryText: { type: Type.STRING },
+                subTasks: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      taskType: {
+                        type: Type.STRING,
+                        description: 'One of flight, train, cab, hotel, food, other_booking, general_action',
+                      },
+                      targetApp: { type: Type.STRING },
+                      title: { type: Type.STRING },
+                      origin: { type: Type.STRING },
+                      destination: { type: Type.STRING },
+                      routeOrTour: { type: Type.STRING },
+                      scheduledAt: { type: Type.NUMBER },
+                      scheduleLabel: { type: Type.STRING },
+                      estimatedAmountInr: { type: Type.NUMBER },
+                      automationSummary: { type: Type.STRING },
+                    },
+                    required: ['taskType', 'targetApp', 'title', 'scheduledAt', 'estimatedAmountInr'],
+                  },
+                },
+              },
+              required: ['summaryText', 'subTasks'],
+            },
+          },
+        });
+        const text = resp.text?.trim() || '{}';
+        return JSON.parse(text) as Record<string, unknown>;
+      },
+      { canRetryAfterError: () => false }
+    );
+
+    return res.json({ ok: true, plan: result });
+  } catch (err) {
+    return res.status(200).json({
+      ok: false,
+      fallbackRecommended: true,
+      error: err instanceof Error ? err.message : 'Planner unavailable',
+    });
+  }
+});
+
+app.post('/api/gmail/today', async (req, res) => {
+  const verified = await verifyBearerUserRequest(req);
+  if (!verified.ok) {
+    return res.status(verified.status).json({
+      ok: false,
+      code: verified.code,
+      title: verified.title,
+      error: verified.error,
+    });
+  }
+
+  const gmailAccessToken = String(req.headers['x-gmail-access-token'] || '').trim();
+  if (!gmailAccessToken) {
+    return res.status(401).json({
+      ok: false,
+      needsGmailAuth: true,
+      error: 'Gmail अनुमति अभी कनेक्ट नहीं है। कृपया पहले "Connect Gmail" करें।',
+    });
+  }
+
+  const tzOffsetMinutes =
+    typeof req.body?.tzOffsetMinutes === 'number' && Number.isFinite(req.body.tzOffsetMinutes)
+      ? req.body.tzOffsetMinutes
+      : -330;
+  const filterImportantOnly = Boolean(req.body?.filterImportantOnly);
+
+  const fetched = await fetchTodayGmailViaRest({
+    gmailAccessToken,
+    tzOffsetMinutes,
+    filterImportantOnly,
+  });
+
+  if (!fetched.ok) {
+    return res.status(fetched.needsGmailAuth ? 401 : 200).json({
+      ok: false,
+      needsGmailAuth: Boolean(fetched.needsGmailAuth),
+      error: fetched.error,
+    });
+  }
+
+  const summary = fetched.summary;
+
+  if (summary.messages.length > 0) {
+    try {
+      const promptItems = summary.messages.slice(0, 8).map((m, idx) => ({
+        index: idx + 1,
+        id: m.id,
+        from: maskSensitiveServerText(m.from),
+        subject: maskSensitiveServerText(m.subject),
+        snippet: maskSensitiveServerText(m.snippetMasked).slice(0, 180),
+        unread: m.isUnread,
+        important: m.isImportant,
+      }));
+
+      const aiSummaryPromise = executeModelChainWithResilience(
+        [
+          { model: 'gemini-4-hydrogen', modelLabel: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+          { model: 'gemini-3.1-flash-lite', modelLabel: 'gemini-3.1-flash-lite (backup)' },
+        ],
+        async (ai, route) => {
+          const resp = await ai.models.generateContent({
+            model: route.model,
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: `Summarize today's masked emails in polite, crisp Hindi (with English terms like OTP, Bank, Flight kept readable).
+NEVER expose unmasked Aadhaar, OTP, or passwords. Mention total count (${summary.totalTodayCount}), unread (${summary.unreadCount}), and key action items.
+Emails: ${JSON.stringify(promptItems)}`,
+                  },
+                ],
+              },
+            ],
+            config: {
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  overallSummaryHindi: { type: Type.STRING },
+                  perEmail: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        id: { type: Type.STRING },
+                        summaryHindi: { type: Type.STRING },
+                      },
+                      required: ['id', 'summaryHindi'],
+                    },
+                  },
+                },
+                required: ['overallSummaryHindi'],
+              },
+            },
+          });
+          return JSON.parse(resp.text?.trim() || '{}') as {
+            overallSummaryHindi?: string;
+            perEmail?: Array<{ id?: string; summaryHindi?: string }>;
+          };
+        },
+        { canRetryAfterError: () => false }
+      );
+
+      const timeoutGuard = new Promise<null>((resolve) => setTimeout(() => resolve(null), 2600));
+      const raceResult = await Promise.race([aiSummaryPromise, timeoutGuard]);
+      if (raceResult && 'result' in raceResult && raceResult.result) {
+        if (raceResult.result.overallSummaryHindi?.trim()) {
+          summary.overallSummaryHindi = maskSensitiveServerText(
+            raceResult.result.overallSummaryHindi.trim()
+          );
+        }
+        if (Array.isArray(raceResult.result.perEmail)) {
+          const byId = new Map<string, string>();
+          for (const item of raceResult.result.perEmail) {
+            if (item?.id && item?.summaryHindi) {
+              byId.set(item.id, maskSensitiveServerText(item.summaryHindi.trim()));
+            }
+          }
+          summary.messages = summary.messages.map((m) => ({
+            ...m,
+            summaryHindi: byId.get(m.id) || m.summaryHindi,
+          }));
+        }
+      }
+    } catch {
+      // Deterministic Hindi summary remains active on AI timeout/error
+    }
+  }
+
+  return res.json({ ok: true, summary });
+});
+
+app.post('/api/gmail/draft', async (req, res) => {
+  const verified = await verifyBearerUserRequest(req);
+  if (!verified.ok) {
+    return res.status(verified.status).json({
+      ok: false,
+      code: verified.code,
+      title: verified.title,
+      error: verified.error,
+    });
+  }
+
+  const prompt = maskSensitiveServerText(
+    typeof req.body?.prompt === 'string' ? req.body.prompt.trim().slice(0, 800) : ''
+  );
+  const to = typeof req.body?.to === 'string' ? req.body.to.trim().slice(0, 160) : '';
+  const subjectHint = maskSensitiveServerText(
+    typeof req.body?.subject === 'string' ? req.body.subject.trim().slice(0, 200) : ''
+  );
+  const replyToSubject = maskSensitiveServerText(
+    typeof req.body?.replyToSubject === 'string' ? req.body.replyToSubject.trim().slice(0, 200) : ''
+  );
+  const replyToFrom = maskSensitiveServerText(
+    typeof req.body?.replyToFrom === 'string' ? req.body.replyToFrom.trim().slice(0, 120) : ''
+  );
+  const isReply = Boolean(req.body?.isReply);
+
+  if (!prompt) {
+    return res.status(400).json({ ok: false, error: 'Prompt is required to draft email.' });
+  }
+
+  const fallbackSubject =
+    subjectHint ||
+    (isReply && replyToSubject
+      ? replyToSubject.toLowerCase().startsWith('re:')
+        ? replyToSubject
+        : `Re: ${replyToSubject}`
+      : 'Quick Message');
+
+  const fallbackBody = isReply
+    ? `नमस्ते ${replyToFrom || ''},\n\nआपके ईमेल के जवाब में: ${prompt}\n\nसादर,`
+    : `नमस्ते,\n\n${prompt}\n\nधन्यवाद!`;
+
+  try {
+    const draftPromise = executeModelChainWithResilience(
+      [
+        { model: 'gemini-4-hydrogen', modelLabel: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+        { model: 'gemini-3.1-flash-lite', modelLabel: 'gemini-3.1-flash-lite (backup)' },
+      ],
+      async (ai, route) => {
+        const resp = await ai.models.generateContent({
+          model: route.model,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: `Draft a clear, polite email ready for human review before sending.
+User instruction: "${prompt}"
+Recipient hint: "${to || replyToFrom || 'Not specified'}"
+Subject hint: "${fallbackSubject}"
+Is reply: ${isReply ? 'yes' : 'no'}
+Rules:
+- Keep To as valid email if given in prompt/hint, else leave To as "${to}".
+- Write clean subject and concise polite body matching user's language (Hindi/English/Hinglish).
+- Never invent sensitive numbers like OTP/Aadhaar/passwords.`,
+                },
+              ],
+            },
+          ],
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                to: { type: Type.STRING },
+                subject: { type: Type.STRING },
+                body: { type: Type.STRING },
+              },
+              required: ['subject', 'body'],
+            },
+          },
+        });
+        return JSON.parse(resp.text?.trim() || '{}') as {
+          to?: string;
+          subject?: string;
+          body?: string;
+        };
+      },
+      { canRetryAfterError: () => false }
+    );
+
+    const timeoutGuard = new Promise<null>((resolve) => setTimeout(() => resolve(null), 2800));
+    const raceResult = await Promise.race([draftPromise, timeoutGuard]);
+    if (raceResult && 'result' in raceResult && raceResult.result) {
+      return res.json({
+        ok: true,
+        draft: {
+          to: (raceResult.result.to || to).trim().slice(0, 160),
+          subject: maskSensitiveServerText(
+            (raceResult.result.subject || fallbackSubject).trim().slice(0, 200)
+          ),
+          body: maskSensitiveServerText(
+            (raceResult.result.body || fallbackBody).trim().slice(0, 6000)
+          ),
+        },
+      });
+    }
+  } catch {
+    // Fallback draft below
+  }
+
+  return res.json({
+    ok: true,
+    draft: {
+      to,
+      subject: maskSensitiveServerText(fallbackSubject),
+      body: maskSensitiveServerText(fallbackBody),
+    },
+  });
+});
+
+app.post('/api/gmail/send', async (req, res) => {
+  const verified = await verifyBearerUserRequest(req);
+  if (!verified.ok) {
+    return res.status(verified.status).json({
+      ok: false,
+      code: verified.code,
+      title: verified.title,
+      error: verified.error,
+    });
+  }
+
+  if (req.body?.explicitUserApproved !== true) {
+    return res.status(400).json({
+      ok: false,
+      error: 'Explicit "Approve & Send Email" confirmation is required before sending.',
+    });
+  }
+
+  const gmailAccessToken = String(req.headers['x-gmail-access-token'] || '').trim();
+  if (!gmailAccessToken) {
+    return res.status(401).json({
+      ok: false,
+      needsGmailAuth: true,
+      error: 'Gmail send अनुमति अभी कनेक्ट नहीं है। कृपया पहले "Connect Gmail" करें।',
+    });
+  }
+
+  const to = typeof req.body?.to === 'string' ? req.body.to.trim().slice(0, 160) : '';
+  const subject =
+    typeof req.body?.subject === 'string' ? req.body.subject.trim().slice(0, 200) : '';
+  const body = typeof req.body?.body === 'string' ? req.body.body.slice(0, 10000) : '';
+  const threadId =
+    typeof req.body?.threadId === 'string' ? req.body.threadId.trim().slice(0, 128) : undefined;
+  const replyToMessageId =
+    typeof req.body?.replyToMessageId === 'string'
+      ? req.body.replyToMessageId.trim().slice(0, 240)
+      : undefined;
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+    return res.status(400).json({
+      ok: false,
+      error: 'कृपया सही प्राप्तकर्ता ईमेल पता (To) दर्ज करें।',
+    });
+  }
+  if (!body.trim()) {
+    return res.status(400).json({
+      ok: false,
+      error: 'ईमेल संदेश (Body) खाली नहीं हो सकता।',
+    });
+  }
+
+  const sent = await sendGmailViaRest({
+    gmailAccessToken,
+    to,
+    subject: subject || '(No Subject)',
+    body,
+    threadId,
+    replyToMessageId,
+  });
+
+  if (!sent.ok) {
+    return res.status(sent.needsGmailAuth ? 401 : 400).json({
+      ok: false,
+      needsGmailAuth: Boolean(sent.needsGmailAuth),
+      error: sent.error,
+    });
+  }
+
+  return res.json({
+    ok: true,
+    sentMessageId: sent.sentMessageId,
+  });
+});
+
+// ==================== PHASE 5: AUTONOMOUS APP BUILDER PIPELINE ====================
+app.get('/api/app-builder/status', async (req, res) => {
+  const verified = await verifyBearerUserRequest(req);
+  if (!verified.ok) {
+    return res.status(verified.status).json({
+      ok: false,
+      code: verified.code,
+      title: verified.title,
+      error: verified.error,
+    });
+  }
+  return res.json({
+    ok: true,
+    ...getAppBuilderServerStatus(),
+  });
+});
+
+app.post('/api/app-builder/plan', async (req, res) => {
+  const verified = await verifyBearerUserRequest(req);
+  if (!verified.ok) {
+    return res.status(verified.status).json({
+      ok: false,
+      code: verified.code,
+      title: verified.title,
+      error: verified.error,
+    });
+  }
+
+  const command = maskSensitiveServerText(
+    typeof req.body?.command === 'string' ? req.body.command.trim().slice(0, 1200) : ''
+  );
+  if (!command) {
+    return res.status(400).json({
+      ok: false,
+      error: 'कृपया ऐप बिल्ड करने का निर्देश या आइडिया दर्ज करें।',
+    });
+  }
+
+  const serverStatus = getAppBuilderServerStatus();
+  const requestedPlatformRaw =
+    typeof req.body?.builderPlatform === 'string' ? req.body.builderPlatform.trim() : '';
+  const normalizedPlatform =
+    requestedPlatformRaw === 'Replit' ||
+    requestedPlatformRaw === 'Bolt' ||
+    requestedPlatformRaw === 'Custom'
+      ? requestedPlatformRaw
+      : /replit|रेप्लिट/i.test(command)
+        ? 'Replit'
+        : /\bbolt\b|bolt\.new/i.test(command)
+          ? 'Bolt'
+          : 'Lovable';
+
+  const fallbackNameRaw = command
+    .replace(
+      /(एक|ek|mere\s*liye|मेरे\s*लिए|lovable|replit|bolt|github|apk|ऑनलाइन|online|पुश|push|बिल्ड|build|जनरेट|generate|करवाओ|करवा|करो|बनाओ|बना\s*दो|app|ऐप|एप|या|aur|और|पर|से|में|को|के|लिए|कर|दो|please)/gi,
+      ' '
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+  const fallbackName =
+    fallbackNameRaw.length >= 3
+      ? `${fallbackNameRaw.split(' ').slice(0, 4).join(' ')} App`.slice(0, 100)
+      : 'Smart Custom App';
+  const fallbackSlug =
+    fallbackName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 40) || 'custom-app';
+
+  const fallbackDraft = {
+    projectName: fallbackName,
+    builderPlatform: normalizedPlatform,
+    targetPlatform: 'Web + Android APK' as const,
+    appPromptSpec: `Build "${fallbackName}" (Web + Android APK) with responsive mobile & desktop UI, secure auth, real-time cloud sync, loading/empty/error states, and Capacitor APK compatibility.\n\nUser Requirements:\n${command}`,
+    repoFullName: serverStatus.defaultRepo || 'owner/my-app-repo',
+    branchName: serverStatus.defaultBranch || 'main',
+    commitMessage: `feat(${fallbackSlug}): initial approved app spec & CI pipeline`,
+    workflowName: serverStatus.defaultWorkflow || 'build-android-apk.yml',
+  };
+
+  try {
+    const planPromise = executeModelChainWithResilience(
+      [
+        {
+          model: 'gemini-4-hydrogen',
+          modelLabel: 'gemini-4-hydrogen',
+          thinkingLevel: ThinkingLevel.LOW,
+        },
+        {
+          model: 'gemini-3.1-flash-lite',
+          modelLabel: 'gemini-3.1-flash-lite (backup)',
+        },
+      ],
+      async (ai, route) => {
+        const resp = await ai.models.generateContent({
+          model: route.model,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: `Create a Stage-1 App Builder Specification & GitHub/APK Pipeline Plan for human approval.
+User request: "${command}"
+Preferred builder platform: "${normalizedPlatform}"
+Default repo if configured: "${serverStatus.defaultRepo || 'owner/my-app-repo'}"
+Rules:
+- Choose concise title-case projectName (<= 80 chars).
+- builderPlatform must be one of: Lovable, Replit, Bolt, Custom.
+- targetPlatform must be one of: "Web + Android APK", "Web App", "Android APK".
+- appPromptSpec must be an actionable architectural + UI prompt ready to paste into ${normalizedPlatform}, with security, loading/error states, and responsive UX.
+- Keep workflowName as "${serverStatus.defaultWorkflow || 'build-android-apk.yml'}".`,
+                },
+              ],
+            },
+          ],
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                projectName: { type: Type.STRING },
+                builderPlatform: { type: Type.STRING },
+                targetPlatform: { type: Type.STRING },
+                appPromptSpec: { type: Type.STRING },
+                commitMessage: { type: Type.STRING },
+              },
+              required: ['projectName', 'builderPlatform', 'targetPlatform', 'appPromptSpec'],
+            },
+          },
+        });
+        return JSON.parse(resp.text?.trim() || '{}') as {
+          projectName?: string;
+          builderPlatform?: string;
+          targetPlatform?: string;
+          appPromptSpec?: string;
+          commitMessage?: string;
+        };
+      },
+      { canRetryAfterError: () => false }
+    );
+
+    const timeoutGuard = new Promise<null>((resolve) => setTimeout(() => resolve(null), 3800));
+    const raceResult = await Promise.race([planPromise, timeoutGuard]);
+    if (raceResult && 'result' in raceResult && raceResult.result) {
+      const r = raceResult.result;
+      const validBuilder =
+        r.builderPlatform === 'Replit' ||
+        r.builderPlatform === 'Bolt' ||
+        r.builderPlatform === 'Custom' ||
+        r.builderPlatform === 'Lovable'
+          ? r.builderPlatform
+          : fallbackDraft.builderPlatform;
+      const validTarget =
+        r.targetPlatform === 'Web App' ||
+        r.targetPlatform === 'Android APK' ||
+        r.targetPlatform === 'Web + Android APK'
+          ? r.targetPlatform
+          : fallbackDraft.targetPlatform;
+
+      return res.json({
+        ok: true,
+        serverStatus,
+        draft: {
+          projectName: maskSensitiveServerText(
+            (r.projectName || fallbackDraft.projectName).trim().slice(0, 120)
+          ),
+          builderPlatform: validBuilder,
+          targetPlatform: validTarget,
+          appPromptSpec: maskSensitiveServerText(
+            (r.appPromptSpec || fallbackDraft.appPromptSpec).trim().slice(0, 3800)
+          ),
+          repoFullName: fallbackDraft.repoFullName,
+          branchName: fallbackDraft.branchName,
+          commitMessage: maskSensitiveServerText(
+            (r.commitMessage || fallbackDraft.commitMessage).trim().slice(0, 200)
+          ),
+          workflowName: fallbackDraft.workflowName,
+        },
+      });
+    }
+  } catch {
+    // Fallback draft returned below
+  }
+
+  return res.json({
+    ok: true,
+    serverStatus,
+    draft: fallbackDraft,
+  });
+});
+
+app.post('/api/app-builder/github-push', async (req, res) => {
+  const verified = await verifyBearerUserRequest(req);
+  if (!verified.ok) {
+    return res.status(verified.status).json({
+      ok: false,
+      code: verified.code,
+      title: verified.title,
+      error: verified.error,
+    });
+  }
+
+  if (req.body?.explicitUserApproved !== true || req.body?.approvalStage !== 'github_push') {
+    return res.status(400).json({
+      ok: false,
+      error:
+        'बिना यूज़र की स्पष्ट "Approve GitHub Push" स्वीकृति के रिपॉजिटरी पुश ब्लॉक कर दिया गया है।',
+    });
+  }
+
+  const projectName =
+    typeof req.body?.projectName === 'string' ? req.body.projectName.trim().slice(0, 120) : '';
+  const builderPlatform =
+    typeof req.body?.builderPlatform === 'string'
+      ? req.body.builderPlatform.trim().slice(0, 32)
+      : 'Lovable';
+  const targetPlatform =
+    typeof req.body?.targetPlatform === 'string'
+      ? req.body.targetPlatform.trim().slice(0, 32)
+      : 'Web + Android APK';
+  const appPromptSpec =
+    typeof req.body?.appPromptSpec === 'string' ? req.body.appPromptSpec.trim().slice(0, 4000) : '';
+  const repoFullName =
+    typeof req.body?.repoFullName === 'string' ? req.body.repoFullName.trim().slice(0, 160) : '';
+  const branchName =
+    typeof req.body?.branchName === 'string' ? req.body.branchName.trim().slice(0, 80) : 'main';
+  const commitMessage =
+    typeof req.body?.commitMessage === 'string'
+      ? req.body.commitMessage.trim().slice(0, 200)
+      : 'feat: push approved app spec';
+  const workflowName =
+    typeof req.body?.workflowName === 'string'
+      ? req.body.workflowName.trim().slice(0, 120)
+      : 'build-android-apk.yml';
+
+  if (!projectName || !appPromptSpec || !repoFullName) {
+    return res.status(400).json({
+      ok: false,
+      error: 'कृपया प्रोजेक्ट नाम, App Spec और GitHub रिपॉजिटरी (owner/repo) भरें।',
+    });
+  }
+
+  const pushResult = await pushAppSpecToGitHub({
+    projectName,
+    builderPlatform,
+    targetPlatform,
+    appPromptSpec,
+    repoFullName,
+    branchName,
+    commitMessage,
+    workflowName,
+  });
+
+  if (!pushResult.ok) {
+    return res.status(pushResult.needsGitHubConfig ? 412 : 400).json(pushResult);
+  }
+  return res.json(pushResult);
+});
+
+app.post('/api/app-builder/trigger-apk-build', async (req, res) => {
+  const verified = await verifyBearerUserRequest(req);
+  if (!verified.ok) {
+    return res.status(verified.status).json({
+      ok: false,
+      code: verified.code,
+      title: verified.title,
+      error: verified.error,
+    });
+  }
+
+  if (req.body?.explicitUserApproved !== true || req.body?.approvalStage !== 'apk_build') {
+    return res.status(400).json({
+      ok: false,
+      error:
+        'बिना यूज़र की स्पष्ट "Approve APK Build / Release" स्वीकृति के APK बिल्ड शुरू नहीं होगा।',
+    });
+  }
+
+  const repoFullName =
+    typeof req.body?.repoFullName === 'string' ? req.body.repoFullName.trim().slice(0, 160) : '';
+  const branchName =
+    typeof req.body?.branchName === 'string' ? req.body.branchName.trim().slice(0, 80) : 'main';
+  const workflowName =
+    typeof req.body?.workflowName === 'string'
+      ? req.body.workflowName.trim().slice(0, 120)
+      : 'build-android-apk.yml';
+
+  const rawAppUrl = (process.env.APP_URL || '').trim();
+  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  const safeApiBaseUrl = /^https:\/\//i.test(rawAppUrl)
+    ? rawAppUrl
+    : /^https:\/\//i.test(originHeader)
+      ? originHeader
+      : undefined;
+
+  const triggerResult = await triggerGitHubApkWorkflow({
+    repoFullName,
+    branchName,
+    workflowName,
+    apiBaseUrl: safeApiBaseUrl,
+  });
+
+  if (!triggerResult.ok) {
+    return res.status(triggerResult.needsGitHubConfig ? 412 : 400).json(triggerResult);
+  }
+  return res.json(triggerResult);
+});
+
+app.get('/api/app-builder/run-status', async (req, res) => {
+  const verified = await verifyBearerUserRequest(req);
+  if (!verified.ok) {
+    return res.status(verified.status).json({
+      ok: false,
+      code: verified.code,
+      title: verified.title,
+      error: verified.error,
+    });
+  }
+
+  const repoFullName =
+    typeof req.query?.repo === 'string' ? req.query.repo.trim().slice(0, 160) : '';
+  const runIdRaw = typeof req.query?.runId === 'string' ? Number(req.query.runId) : NaN;
+
+  const statusResult = await fetchGitHubWorkflowRunStatus({
+    repoFullName,
+    runId: runIdRaw,
+  });
+
+  if (!statusResult.ok) {
+    return res.status(statusResult.needsGitHubConfig ? 412 : 400).json(statusResult);
+  }
+  return res.json(statusResult);
 });
 
 app.get('/api/health', (_req, res) => {
@@ -5719,6 +7017,7 @@ app.get('/api/health', (_req, res) => {
   const configuredSlots = keySlots.filter((s) => s.enabled && Boolean(s.apiKey));
   const healthySlots = configuredSlots.filter((s) => s.status === 'healthy');
   const activeSlot = keySlots.find((s) => s.id === activeId);
+  const rzpHealth = buildRazorpayPublicConfig(razorpayLedgerStore.settings);
   res.json({
     ok: true,
     uptimeSec: Math.round(process.uptime()),
@@ -5731,6 +7030,8 @@ app.get('/api/health', (_req, res) => {
     activeSlotMasked: activeSlot ? maskApiKey(activeSlot.apiKey) : 'Not configured',
     quotaEnforced: liveQuotaConfig.enforced,
     appShutdown: liveGlobalKillSwitch.appShutdown,
+    razorpayMode: rzpHealth.mode,
+    razorpayConfigured: rzpHealth.configured,
     corsConfigured: true,
   });
 });
@@ -5788,4 +7089,24 @@ async function startServer() {
   });
 }
 
-startServer();
+process.on('unhandledRejection', (reason) => {
+  console.error('[Server] Prevented crash from unhandledRejection:', reason);
+  try {
+    recordServerError('process:unhandledRejection', 500, reason);
+  } catch {
+    // Ignore telemetry error
+  }
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[Server] Caught uncaughtException:', err);
+  try {
+    recordServerError('process:uncaughtException', 500, err);
+  } catch {
+    // Ignore telemetry error
+  }
+});
+
+startServer().catch((err) => {
+  console.error('[Server] Fatal startup error:', err);
+});

@@ -22,14 +22,12 @@ export function isSuperAdminUser(
 }
 
 export const DEFAULT_PAYMENT_SETTINGS: PaymentSettingsConfig = {
-  upiVpa: '9580065311@ptyes',
-  merchantName: 'Zeeshan',
+  gateway: 'razorpay',
+  gatewayMode: 'sandbox',
+  merchantName: 'AI Memory Pass',
   proPriceInr: 399,
   ultraPriceInr: 599,
   paymentsEnabled: true,
-  qrMode: 'dynamic',
-  customQrUrl: '',
-  customQrStoragePath: '',
   updatedBy: SUPER_ADMIN_EMAIL,
   updatedAt: 0,
 };

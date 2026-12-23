@@ -200,9 +200,9 @@ export const AnnouncementsPage: React.FC<AnnouncementsPageProps> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-slate-900 dark:text-[#F4F5F7] flex items-center gap-2">
-            <Megaphone className="w-5 h-5 text-amber-500" />
-            <span>Announcements & Notifications</span>
+          <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-[#F4F5F7] flex items-center gap-2">
+            <Megaphone className="w-5 h-5 text-blue-600 dark:text-sky-400" />
+            <span>Announcements &amp; Notifications</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-[#9CA3AF] mt-0.5">
             Schedule and target live top broadcast banners and startup pop-up modals across user tiers.
@@ -213,9 +213,9 @@ export const AnnouncementsPage: React.FC<AnnouncementsPageProps> = ({
           <button
             type="button"
             onClick={() => setSubTab('banner')}
-            className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors flex items-center gap-1.5 ${
+            className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors flex items-center gap-1.5 ${
               subTab === 'banner'
-                ? 'bg-white dark:bg-[#101318] text-slate-900 dark:text-[#F4F5F7] shadow-xs'
+                ? 'bg-blue-600 text-white dark:bg-sky-500 dark:text-slate-950'
                 : 'text-slate-600 dark:text-[#9CA3AF]'
             }`}
           >
@@ -225,9 +225,9 @@ export const AnnouncementsPage: React.FC<AnnouncementsPageProps> = ({
           <button
             type="button"
             onClick={() => setSubTab('popup')}
-            className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors flex items-center gap-1.5 ${
+            className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors flex items-center gap-1.5 ${
               subTab === 'popup'
-                ? 'bg-white dark:bg-[#101318] text-slate-900 dark:text-[#F4F5F7] shadow-xs'
+                ? 'bg-blue-600 text-white dark:bg-sky-500 dark:text-slate-950'
                 : 'text-slate-600 dark:text-[#9CA3AF]'
             }`}
           >
@@ -245,9 +245,9 @@ export const AnnouncementsPage: React.FC<AnnouncementsPageProps> = ({
 
       {subTab === 'banner' ? (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-          <div className="lg:col-span-2 rounded-2xl bg-white dark:bg-[#101318] border border-slate-200 dark:border-white/[0.08] p-5 space-y-4">
+          <div className="lg:col-span-2 cosmic-card rounded-2xl p-5 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-[#F4F5F7]">
+              <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-[#F4F5F7]">
                 Top Broadcast Alert Configuration
               </h3>
               <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-[#E5E7EB] cursor-pointer">
@@ -371,7 +371,7 @@ export const AnnouncementsPage: React.FC<AnnouncementsPageProps> = ({
                     void executeBannerSave();
                   }
                 }}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-950 dark:bg-amber-400 text-white dark:text-[#07090D] text-xs font-semibold flex items-center gap-2 hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
               >
                 {savingBanner ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
                 <span>{bActive ? 'Publish Broadcast Banner' : 'Save Inactive Draft'}</span>
@@ -380,7 +380,7 @@ export const AnnouncementsPage: React.FC<AnnouncementsPageProps> = ({
           </div>
 
           {/* Live Banner Preview */}
-          <div className="rounded-2xl bg-white dark:bg-[#101318] border border-slate-200 dark:border-white/[0.08] p-5 space-y-3">
+          <div className="cosmic-card rounded-2xl p-5 space-y-3">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-[#F4F5F7]">
               <Eye className="w-4 h-4 text-sky-500" />
               <span>User View Preview</span>
@@ -408,9 +408,9 @@ export const AnnouncementsPage: React.FC<AnnouncementsPageProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-          <div className="lg:col-span-2 rounded-2xl bg-white dark:bg-[#101318] border border-slate-200 dark:border-white/[0.08] p-5 space-y-4">
+          <div className="lg:col-span-2 cosmic-card rounded-2xl p-5 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-[#F4F5F7]">
+              <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-[#F4F5F7]">
                 Startup Pop-up Modal Configuration
               </h3>
               <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-[#E5E7EB] cursor-pointer">
@@ -578,7 +578,7 @@ export const AnnouncementsPage: React.FC<AnnouncementsPageProps> = ({
                     void executePopupSave();
                   }
                 }}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-950 dark:bg-amber-400 text-white dark:text-[#07090D] text-xs font-semibold flex items-center gap-2 hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
               >
                 {savingPopup ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
                 <span>{pActive ? 'Publish Startup Modal' : 'Save Inactive Draft'}</span>
@@ -587,7 +587,7 @@ export const AnnouncementsPage: React.FC<AnnouncementsPageProps> = ({
           </div>
 
           {/* Live Pop-up Preview */}
-          <div className="rounded-2xl bg-white dark:bg-[#101318] border border-slate-200 dark:border-white/[0.08] p-5 space-y-3">
+          <div className="cosmic-card rounded-2xl p-5 space-y-3">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-[#F4F5F7]">
               <Eye className="w-4 h-4 text-sky-500" />
               <span>Modal Preview</span>
@@ -609,7 +609,7 @@ export const AnnouncementsPage: React.FC<AnnouncementsPageProps> = ({
                   {pMessage || 'Pop-up message body renders here.'}
                 </p>
                 {pCtaLabel && (
-                  <span className="inline-block px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-amber-400 text-white dark:text-[#07090D] text-[10px] font-semibold">
+                  <span className="inline-block px-2.5 py-1 rounded-lg bg-blue-600 dark:bg-sky-500 text-white dark:text-slate-950 text-[10px] font-semibold">
                     {pCtaLabel}
                   </span>
                 )}
@@ -628,8 +628,8 @@ export const AnnouncementsPage: React.FC<AnnouncementsPageProps> = ({
       {/* Confirmation Dialog before publishing live announcements */}
       {confirmPublish && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#101318] border border-slate-200 dark:border-white/[0.12] p-5 space-y-4 shadow-2xl">
-            <h3 className="text-base font-semibold text-slate-900 dark:text-[#F4F5F7]">
+          <div className="w-full max-w-md cosmic-card rounded-2xl p-5 space-y-4 shadow-2xl">
+            <h3 className="font-display text-base font-semibold text-slate-900 dark:text-[#F4F5F7]">
               Confirm Global Publication
             </h3>
             <p className="text-xs text-slate-600 dark:text-[#D1D5DB] leading-relaxed">
@@ -651,7 +651,7 @@ export const AnnouncementsPage: React.FC<AnnouncementsPageProps> = ({
               <button
                 type="button"
                 onClick={() => setConfirmPublish(null)}
-                className="min-h-[38px] px-4 py-2 rounded-xl border border-slate-200 dark:border-white/10 text-xs font-medium text-slate-700 dark:text-[#D1D5DB] cursor-pointer"
+                className="min-h-[38px] px-4 py-2 rounded-xl border border-slate-200 dark:border-white/10 text-xs font-medium text-slate-700 dark:text-[#D1D5DB] whitespace-nowrap cursor-pointer"
               >
                 Cancel
               </button>
@@ -663,9 +663,9 @@ export const AnnouncementsPage: React.FC<AnnouncementsPageProps> = ({
                     ? void executeBannerSave()
                     : void executePopupSave()
                 }
-                className="min-h-[38px] px-4 py-2 rounded-xl bg-slate-950 dark:bg-amber-400 text-white dark:text-[#07090D] text-xs font-semibold cursor-pointer"
+                className="min-h-[38px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-semibold whitespace-nowrap cursor-pointer"
               >
-                Confirm & Publish
+                Confirm &amp; Publish
               </button>
             </div>
           </div>

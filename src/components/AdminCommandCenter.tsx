@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import QRCode from 'qrcode';
 import {
   Activity,
   Ban,
@@ -9,12 +8,13 @@ import {
   ClipboardList,
   Coins,
   Copy,
+  CreditCard,
   Crown,
+  Database,
   Download,
   Eye,
   Gauge,
   HeartPulse,
-  Image as ImageIcon,
   IndianRupee,
   KeyRound,
   LayoutDashboard,
@@ -25,8 +25,6 @@ import {
   Menu,
   Moon,
   Power,
-  QrCode,
-  ReceiptIndianRupee,
   Save,
   Search,
   ShieldAlert,
@@ -37,14 +35,12 @@ import {
   Sun,
   Tag,
   Trash2,
-  Upload,
   UserCheck,
   UserCog,
   Users,
   Wallet,
   X,
 } from 'lucide-react';
-import { APP_CATEGORIES, UNIVERSAL_APP_REGISTRY } from '../lib/appRegistry';
 import {
   PERMANENT_PAID_MONTHLY_QUOTAS,
   PERMANENT_PLAN_PRICES_INR,
@@ -55,7 +51,6 @@ import {
 } from '../lib/apiClient';
 import {
   DEFAULT_AI_BEHAVIOR_SETTINGS,
-  DEFAULT_APP_MASTER_SWITCHES,
   DEFAULT_BROADCAST_ALERT,
   DEFAULT_FEATURE_KILL_SWITCH,
   DEFAULT_GLOBAL_KILL_SWITCH,
@@ -67,8 +62,6 @@ import {
 } from '../lib/adminConfig';
 import {
   adminAdjustUserWallet,
-  adminApprovePaymentRequest,
-  adminRejectPaymentRequest,
   adminSetUserSuspended,
   adminTerminateUserSession,
   adminUpdateUserPlan,
@@ -82,7 +75,6 @@ import {
   getEncryptedKeyVaultBackup,
   getTodayIstDateKey,
   saveAiBehaviorSettings,
-  saveAppMasterSwitches,
   saveBroadcastAlert,
   saveEncryptedClientKeyVaultBackup,
   saveEncryptedKeyVaultBackup,
@@ -95,12 +87,10 @@ import {
   subscribeAdminAuditLogsForAdmin,
   subscribeAdminRolesForAdmin,
   subscribeAiBehaviorSettings,
-  subscribeAllPaymentRequestsForAdmin,
   subscribeAllPromoCodesForAdmin,
   subscribeAllScamReportsForAdmin,
   subscribeAllSessionsForAdmin,
   subscribeAllUsersForAdmin,
-  subscribeAppMasterSwitches,
   subscribeBroadcastAlert,
   subscribeFeatureKillSwitch,
   subscribeGlobalKillSwitch,
@@ -111,7 +101,6 @@ import {
   subscribeUserSubscriptionHistory,
   subscribeWalletTransactionsForAdmin,
   togglePromoCodeActive,
-  uploadAdminCustomQr,
   uploadAdminPopupBannerImage,
   upsertAdminRole,
 } from '../lib/firestoreService';
@@ -124,21 +113,36 @@ import {
   type ClientVaultKeyRecord,
 } from '../lib/keyVaultFallback';
 import {
-  downloadPaymentsCsv,
+  downloadRazorpayPaymentsCsv,
   downloadTokenLeaderboardCsv,
   downloadUsersCsv,
 } from '../lib/csvExport';
-import { buildUpiPaymentUri } from '../lib/androidBridge';
+import {
+  buildPaymentSettingsPatchFromConfig,
+  fetchAdminRazorpayDashboard,
+  refreshAdminRazorpayOrder,
+  refundAdminRazorpayOrder,
+  updateAdminRazorpaySettings,
+  type AdminRazorpaySummary,
+} from '../lib/razorpayCheckout';
 import type { ThemeMode } from '../lib/theme';
 import { AdminAiCopilot, type CopilotProposedAction } from './admin/AdminAiCopilot';
 import { AnnouncementsPage } from './admin/AnnouncementsPage';
+import { FirebaseFreeTierPage } from './admin/FirebaseFreeTierPage';
 import {
   GeminiKeyVaultPage,
   type KeyVaultActionPayload,
   type KeyVaultActionResult,
 } from './admin/GeminiKeyVaultPage';
+import { RazorpayPaymentsPage } from './admin/RazorpayPaymentsPage';
 import { ReportsAnalyticsPage } from './admin/ReportsAnalyticsPage';
 import { SystemHealthPage } from './admin/SystemHealthPage';
+import {
+  getClientFirebaseUsageSnapshot,
+  resetClientFirebaseUsageSnapshot,
+  SPARK_FREE_TIER_LIMITS,
+  subscribeClientFirebaseUsage,
+} from '../lib/firebaseUsageTracker';
 import {
   AdminRolesPage,
   AiBehaviorPage,
@@ -155,21 +159,26 @@ import type {
   AdminRoleType,
   AiBehaviorSettingsConfig,
   AiTonePreset,
-  AppCategory,
   AuditLogCategory,
   BroadcastAlertConfig,
   FeatureKillSwitchConfig,
+  FirebaseClientUsageSnapshot,
   GlobalKillSwitchConfig,
   KeyVaultPersistenceInfo,
+  PaymentGatewayMode,
   PaymentSettingsConfig,
-  PaymentVerificationRequest,
   PlanTier,
   PopupBannerConfig,
   PricingSettingsConfig,
   PromoCodeEntry,
   QuotaLimitScope,
   QuotaSettingsConfig,
+  RazorpayOrderRecord,
+  RazorpayOrderStatus,
+  RazorpayPublicConfig,
+  RazorpayWebhookEventRecord,
   ScamReportEntry,
+  ServerFirebaseUsageReport,
   ServerKeySlotSummary,
   SubscriptionHistoryEntry,
   SystemHealthReport,
@@ -200,20 +209,20 @@ type AdminPageId =
   | 'wallet'
   | 'ai_tone'
   | 'killswitch'
-  | 'apps'
   | 'users'
   | 'roles'
   | 'sessions'
   | 'scams'
   | 'announcements'
   | 'audit'
+  | 'firebase_usage'
   | 'health';
 
 type NavSectionName =
   | 'Core & Overview'
   | 'Monetization & Subscriptions'
   | 'AI & Gemini Management'
-  | 'Apps & Agent Management'
+  | 'Platform & Feature Controls'
   | 'Users & Security'
   | 'Messaging & Communication'
   | 'System & Audit';
@@ -234,7 +243,7 @@ const ADMIN_NAV_ITEMS: NavItemDef[] = [
   { id: 'reports', section: 'Core & Overview', label: 'Reports & Analytics', shortLabel: 'Reports', icon: BarChart3, roles: ['super_admin', 'admin', 'finance_admin', 'support_admin', 'readonly_admin'] },
   // B. Monetization & Subscriptions
   { id: 'pricing', section: 'Monetization & Subscriptions', label: 'Pricing & Plans', shortLabel: 'Pricing', icon: IndianRupee, roles: ['super_admin', 'admin', 'finance_admin', 'readonly_admin'] },
-  { id: 'payments', section: 'Monetization & Subscriptions', label: 'UPI, QR & UTR Queue', shortLabel: 'UTR', icon: ReceiptIndianRupee, roles: ['super_admin', 'admin', 'finance_admin'] },
+  { id: 'payments', section: 'Monetization & Subscriptions', label: 'Razorpay Payments', shortLabel: 'Razorpay', icon: CreditCard, roles: ['super_admin', 'admin', 'finance_admin', 'readonly_admin'] },
   { id: 'quotas', section: 'Monetization & Subscriptions', label: 'Message Rate Limits', shortLabel: 'Quotas', icon: Gauge, roles: ['super_admin', 'admin', 'support_admin'] },
   { id: 'promos', section: 'Monetization & Subscriptions', label: 'Promo Codes', shortLabel: 'Promos', icon: Tag, roles: ['super_admin', 'admin', 'finance_admin'] },
   { id: 'wallet', section: 'Monetization & Subscriptions', label: 'Quota & Credits Management', shortLabel: 'Credits', icon: Wallet, roles: ['super_admin', 'admin', 'finance_admin'] },
@@ -242,18 +251,18 @@ const ADMIN_NAV_ITEMS: NavItemDef[] = [
   { id: 'keys', section: 'AI & Gemini Management', label: 'Gemini API Keys', shortLabel: 'API Keys', icon: KeyRound, roles: ['super_admin'], founderOnly: true },
   { id: 'tokens', section: 'AI & Gemini Management', label: 'AI Usage & Cost Analytics', shortLabel: 'AI Usage', icon: Coins, roles: ['super_admin', 'admin', 'finance_admin', 'support_admin', 'readonly_admin'] },
   { id: 'ai_tone', section: 'AI & Gemini Management', label: 'AI Behavior & Tone', shortLabel: 'AI Tone', icon: Bot, roles: ['super_admin', 'admin', 'support_admin'] },
-  // D. Apps & Agent Management
-  { id: 'killswitch', section: 'Apps & Agent Management', label: 'Feature Kill-Switch', shortLabel: 'Switches', icon: Sliders, roles: ['super_admin', 'admin', 'support_admin'] },
-  { id: 'apps', section: 'Apps & Agent Management', label: '58-App Hub Control', shortLabel: '58 Apps', icon: Smartphone, roles: ['super_admin', 'admin', 'support_admin'] },
+  // D. Platform & Feature Controls
+  { id: 'killswitch', section: 'Platform & Feature Controls', label: 'Feature Kill-Switch', shortLabel: 'Switches', icon: Sliders, roles: ['super_admin', 'admin', 'support_admin'] },
   // E. Users & Security
   { id: 'users', section: 'Users & Security', label: 'Users Management', shortLabel: 'Users', icon: Users, roles: ['super_admin', 'admin', 'support_admin', 'readonly_admin'] },
   { id: 'roles', section: 'Users & Security', label: 'Admin Roles', shortLabel: 'Roles', icon: UserCog, roles: ['super_admin'], founderOnly: true },
   { id: 'sessions', section: 'Users & Security', label: 'Live Sessions', shortLabel: 'Sessions', icon: Activity, roles: ['super_admin', 'admin', 'support_admin', 'readonly_admin'] },
-  { id: 'scams', section: 'Users & Security', label: 'Scam & Fraud Shield', shortLabel: 'Security', icon: ShieldAlert, roles: ['super_admin', 'admin', 'support_admin', 'readonly_admin'] },
+  { id: 'scams', section: 'Users & Security', label: 'Security & Risk', shortLabel: 'Security', icon: ShieldAlert, roles: ['super_admin', 'admin', 'support_admin', 'readonly_admin'] },
   // F. Messaging & Communication
   { id: 'announcements', section: 'Messaging & Communication', label: 'Announcements & Notifications', shortLabel: 'Notices', icon: Megaphone, roles: ['super_admin', 'admin', 'support_admin'] },
   // G. System & Audit
   { id: 'audit', section: 'System & Audit', label: 'Audit Logs', shortLabel: 'Logs', icon: ClipboardList, roles: ['super_admin', 'admin', 'finance_admin', 'support_admin', 'readonly_admin'] },
+  { id: 'firebase_usage', section: 'System & Audit', label: 'Firebase Free Tier', shortLabel: 'Firebase', icon: Database, roles: ['super_admin', 'admin', 'finance_admin', 'support_admin', 'readonly_admin'] },
   { id: 'health', section: 'System & Audit', label: 'System Health', shortLabel: 'Health', icon: HeartPulse, roles: ['super_admin', 'admin', 'finance_admin', 'support_admin', 'readonly_admin'] },
 ];
 
@@ -261,7 +270,7 @@ const NAV_SECTIONS: NavSectionName[] = [
   'Core & Overview',
   'Monetization & Subscriptions',
   'AI & Gemini Management',
-  'Apps & Agent Management',
+  'Platform & Feature Controls',
   'Users & Security',
   'Messaging & Communication',
   'System & Audit',
@@ -340,7 +349,23 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
   const [copiedShareLink, setCopiedShareLink] = useState(false);
 
   const [users, setUsers] = useState<UserProfile[]>([]);
-  const [requests, setRequests] = useState<PaymentVerificationRequest[]>([]);
+  const [razorpayConfig, setRazorpayConfig] = useState<RazorpayPublicConfig | null>(null);
+  const [razorpayOrders, setRazorpayOrders] = useState<RazorpayOrderRecord[]>([]);
+  const [razorpayWebhooks, setRazorpayWebhooks] = useState<RazorpayWebhookEventRecord[]>([]);
+  const [razorpaySummary, setRazorpaySummary] = useState<AdminRazorpaySummary>({
+    totalOrders: 0,
+    successfulCount: 0,
+    failedCount: 0,
+    pendingCount: 0,
+    cancelledCount: 0,
+    refundedCount: 0,
+    totalRevenueInr: 0,
+    refundedAmountInr: 0,
+    netRevenueInr: 0,
+    proPaidCount: 0,
+    ultraPaidCount: 0,
+  });
+  const [isLoadingRazorpay, setIsLoadingRazorpay] = useState(false);
   const [promos, setPromos] = useState<PromoCodeEntry[]>([]);
   const [auditLogs, setAuditLogs] = useState<AdminAuditLogEntry[]>([]);
 
@@ -352,9 +377,6 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
   );
   const [quotaSettings, setQuotaSettings] = useState<QuotaSettingsConfig>(
     DEFAULT_QUOTA_SETTINGS
-  );
-  const [masterApps, setMasterApps] = useState<Record<string, boolean>>(
-    DEFAULT_APP_MASTER_SWITCHES.apps
   );
   const [broadcastAlert, setBroadcastAlert] = useState<BroadcastAlertConfig>(
     DEFAULT_BROADCAST_ALERT
@@ -383,15 +405,13 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
   const [adminSuccess, setAdminSuccess] = useState('');
   const lastReconciledSigRef = useRef<string>('');
   const keyVaultInFlightRef = useRef<boolean>(false);
-  const isTogglingPaymentsRef = useRef<boolean>(false);
   const isSavingFeatureSwitchRef = useRef<boolean>(false);
-  const isSavingAppsRef = useRef<boolean>(false);
   const deletingRoleRef = useRef<string | null>(null);
   const deletingScamRef = useRef<string | null>(null);
 
   // Normalized safe arrays so downstream .filter() / .map() / .reduce() never throw on unexpected undefined/null payloads
   const safeUsers = useMemo(() => (Array.isArray(users) ? users : []), [users]);
-  const safeRequests = useMemo(() => (Array.isArray(requests) ? requests : []), [requests]);
+  const safeOrders = useMemo(() => (Array.isArray(razorpayOrders) ? razorpayOrders : []), [razorpayOrders]);
   const safePromos = useMemo(() => (Array.isArray(promos) ? promos : []), [promos]);
   const safeAuditLogs = useMemo(() => (Array.isArray(auditLogs) ? auditLogs : []), [auditLogs]);
   const safeSessions = useMemo(() => (Array.isArray(sessions) ? sessions : []), [sessions]);
@@ -405,24 +425,14 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
     [adminRoles]
   );
   const safeKeySlots = useMemo(() => (Array.isArray(keySlots) ? keySlots : []), [keySlots]);
-  const safeMasterApps = useMemo<Record<string, boolean>>(
-    () =>
-      masterApps && typeof masterApps === 'object'
-        ? masterApps
-        : DEFAULT_APP_MASTER_SWITCHES.apps,
-    [masterApps]
-  );
 
-  // Payment / UPI / QR form state
-  const [upiVpa, setUpiVpa] = useState(DEFAULT_PAYMENT_SETTINGS.upiVpa);
-  const [merchantName, setMerchantName] = useState(DEFAULT_PAYMENT_SETTINGS.merchantName);
-  const [paymentsEnabled, setPaymentsEnabled] = useState(true);
-  const [qrMode, setQrMode] = useState<'dynamic' | 'custom'>('dynamic');
-  const [customQrUrl, setCustomQrUrl] = useState('');
-  const [customQrStoragePath, setCustomQrStoragePath] = useState('');
-  const [dynamicPreviewQr, setDynamicPreviewQr] = useState('');
-  const [qrUploadPct, setQrUploadPct] = useState<number | null>(null);
-  const [isSavingPayment, setIsSavingPayment] = useState(false);
+  // Razorpay filter state
+  const [rzpSearch, setRzpSearch] = useState('');
+  const [rzpStatusFilter, setRzpStatusFilter] = useState<RazorpayOrderStatus | 'all'>('all');
+  const [rzpPlanFilter, setRzpPlanFilter] = useState<'all' | 'pro' | 'ultra'>('all');
+  const [rzpModeFilter, setRzpModeFilter] = useState<'all' | PaymentGatewayMode>('all');
+  const [rzpDateFrom, setRzpDateFrom] = useState('');
+  const [rzpDateTo, setRzpDateTo] = useState('');
 
   // Pricing form state
   const [proPriceInput, setProPriceInput] = useState(String(DEFAULT_PRICING_SETTINGS.proPriceInr));
@@ -456,9 +466,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
   );
   const [isSavingQuota, setIsSavingQuota] = useState(false);
 
-  // Payments & Users filter state
-  const [utrFilter, setUtrFilter] = useState<'pending' | 'all'>('pending');
-  const [utrSearch, setUtrSearch] = useState('');
+  // Users filter state
   const [userPlanFilter, setUserPlanFilter] = useState<'all' | 'free' | 'pro' | 'ultra' | 'suspended'>('all');
   const [userSearch, setUserSearch] = useState('');
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
@@ -471,12 +479,6 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
     nextPlan: PlanTier;
     mode: 'change' | 'renew';
   } | null>(null);
-  const [lightboxImage, setLightboxImage] = useState<{ url: string; caption: string } | null>(null);
-
-  // 58-App Hub state
-  const [appSearch, setAppSearch] = useState('');
-  const [appCategoryFilter, setAppCategoryFilter] = useState<'All' | AppCategory>('All');
-  const [isSavingApps, setIsSavingApps] = useState(false);
 
   // AI Tone Override & Voice Feedback state
   const [tonePresetInput, setTonePresetInput] = useState<AiTonePreset>('balanced');
@@ -492,6 +494,15 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
   const [healthReport, setHealthReport] = useState<SystemHealthReport | null>(null);
   const [isLoadingHealth, setIsLoadingHealth] = useState(false);
   const [healthError, setHealthError] = useState<string | null>(null);
+
+  // Firebase Spark Free Tier Accounting state
+  const [clientFirebaseUsage, setClientFirebaseUsage] = useState<FirebaseClientUsageSnapshot>(() =>
+    getClientFirebaseUsageSnapshot()
+  );
+  const [serverFirebaseUsage, setServerFirebaseUsage] =
+    useState<ServerFirebaseUsageReport | null>(null);
+  const [isLoadingFirebaseUsage, setIsLoadingFirebaseUsage] = useState(false);
+  const [firebaseUsageError, setFirebaseUsageError] = useState<string | null>(null);
 
   // Session termination busy UID
   const [terminatingUid, setTerminatingUid] = useState<string | null>(null);
@@ -530,7 +541,36 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
   const [auditSearch, setAuditSearch] = useState('');
   const [copilotOpen, setCopilotOpen] = useState(false);
 
-  const qrFileInputRef = useRef<HTMLInputElement>(null);
+  const loadRazorpayAdminData = useCallback(async () => {
+    setIsLoadingRazorpay(true);
+    try {
+      const resp = await fetchAdminRazorpayDashboard({
+        adminEmail,
+        search: rzpSearch,
+        status: rzpStatusFilter,
+        plan: rzpPlanFilter,
+        mode: rzpModeFilter,
+        dateFrom: rzpDateFrom,
+        dateTo: rzpDateTo,
+      });
+      setRazorpayConfig(resp.config);
+      setRazorpaySummary(resp.summary);
+      setRazorpayOrders(Array.isArray(resp.orders) ? resp.orders : []);
+      setRazorpayWebhooks(Array.isArray(resp.webhookEvents) ? resp.webhookEvents : []);
+    } catch (err) {
+      console.warn('[Admin] Failed to load Razorpay dashboard:', err);
+    } finally {
+      setIsLoadingRazorpay(false);
+    }
+  }, [
+    adminEmail,
+    rzpSearch,
+    rzpStatusFilter,
+    rzpPlanFilter,
+    rzpModeFilter,
+    rzpDateFrom,
+    rzpDateTo,
+  ]);
 
   const fetchSystemHealth = useCallback(
     async (probeGemini = false) => {
@@ -629,6 +669,81 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
     },
     [adminEmail]
   );
+
+  const fetchFirebaseUsage = useCallback(async () => {
+    setIsLoadingFirebaseUsage(true);
+    setFirebaseUsageError(null);
+    try {
+      const parsed = await safeFetchJsonWithFirebaseAuth<
+        ServerFirebaseUsageReport & { error?: string }
+      >(
+        `/api/admin/firebase-usage?adminEmail=${encodeURIComponent(adminEmail)}`,
+        {},
+        '/api/admin/firebase-usage'
+      );
+      if (!parsed.ok || !parsed.data) {
+        throw new Error(parsed.errorMessage || 'Failed to load Firebase Free Tier report.');
+      }
+      setServerFirebaseUsage(parsed.data);
+      setClientFirebaseUsage(getClientFirebaseUsageSnapshot());
+    } catch (err) {
+      setFirebaseUsageError(
+        err instanceof Error ? err.message : 'Unable to load server Firebase usage report.'
+      );
+    } finally {
+      setIsLoadingFirebaseUsage(false);
+    }
+  }, [adminEmail]);
+
+  const handleResetFirebaseUsage = useCallback(async () => {
+    resetClientFirebaseUsageSnapshot();
+    setClientFirebaseUsage(getClientFirebaseUsageSnapshot());
+    if (isReadOnlyAdmin) {
+      showToast('Client Firebase counters reset. (Read-Only role cannot reset server log.)');
+      return;
+    }
+    try {
+      const parsed = await safeFetchJsonWithFirebaseAuth<
+        ServerFirebaseUsageReport & { ok?: boolean; error?: string }
+      >(
+        '/api/admin/firebase-usage/reset',
+        {
+          method: 'POST',
+          body: JSON.stringify({ adminEmail }),
+        },
+        '/api/admin/firebase-usage/reset'
+      );
+      if (parsed.ok && parsed.data) {
+        const resetData = parsed.data;
+        setServerFirebaseUsage((prev) => ({
+          ...resetData,
+          authUsersCount:
+            resetData.authUsersCount !== null
+              ? resetData.authUsersCount
+              : (prev?.authUsersCount ?? null),
+          authProvidersBreakdown:
+            resetData.authProvidersBreakdown ?? prev?.authProvidersBreakdown ?? null,
+          authUsersSource:
+            resetData.authUsersSource === 'firebase_admin_auth'
+              ? 'firebase_admin_auth'
+              : (prev?.authUsersSource ?? 'unavailable'),
+        }));
+      }
+      await appendAdminAuditLog({
+        category: 'health',
+        action: 'Reset Firebase Free Tier Session Counters',
+        details: 'Cleared local client & server REST Firebase accounting counters.',
+        actorEmail: adminEmail,
+      });
+      showToast('Firebase Free Tier accounting counters reset cleanly.');
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? `Client reset done; server reset failed: ${err.message}`
+          : 'Client reset done.'
+      );
+    }
+  }, [adminEmail, isReadOnlyAdmin]);
 
   const safeHealthServices = useMemo(
     () => (Array.isArray(healthReport?.services) ? healthReport.services : []),
@@ -869,9 +984,8 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
 
   useEffect(() => {
     let loadedUsers = false;
-    let loadedReqs = false;
     const markReady = () => {
-      if (loadedUsers && loadedReqs) setIsLoadingData(false);
+      if (loadedUsers) setIsLoadingData(false);
     };
     const loadingGuard = window.setTimeout(() => {
       setIsLoadingData(false);
@@ -879,12 +993,6 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
 
     const unsubPay = subscribePaymentSettings((cfg) => {
       setPaymentSettings(cfg);
-      setUpiVpa(cfg.upiVpa);
-      setMerchantName(cfg.merchantName);
-      setPaymentsEnabled(cfg.paymentsEnabled);
-      setQrMode(cfg.qrMode);
-      setCustomQrUrl(cfg.customQrUrl || '');
-      setCustomQrStoragePath(cfg.customQrStoragePath || '');
     });
 
     const unsubPricing = subscribePricingSettings((cfg) => {
@@ -906,14 +1014,6 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
       );
       setUltraMonthlyLimitInput(
         String(cfg.ultraMonthlyLimit ?? cfg.ultraLimit ?? PERMANENT_PAID_MONTHLY_QUOTAS.ultra)
-      );
-    });
-
-    const unsubApps = subscribeAppMasterSwitches((cfg) => {
-      setMasterApps(
-        cfg?.apps && typeof cfg.apps === 'object'
-          ? cfg.apps
-          : DEFAULT_APP_MASTER_SWITCHES.apps
       );
     });
 
@@ -964,20 +1064,6 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
       }
     );
 
-    const unsubReqs = subscribeAllPaymentRequestsForAdmin(
-      (list) => {
-        setRequests(Array.isArray(list) ? list : []);
-        loadedReqs = true;
-        markReady();
-      },
-      (msg) => {
-        setRequests([]);
-        loadedReqs = true;
-        markReady();
-        reportListenerError('Transactions')(msg);
-      }
-    );
-
     const unsubPromos = subscribeAllPromoCodesForAdmin(
       (list) => setPromos(Array.isArray(list) ? list : []),
       reportListenerError('Promo codes')
@@ -1010,20 +1096,19 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
 
     void fetchKeyRotatorStatus();
     void fetchSystemHealth(false);
+    void fetchFirebaseUsage();
 
     return () => {
       window.clearTimeout(loadingGuard);
       unsubPay();
       unsubPricing();
       unsubQuota();
-      unsubApps();
       unsubAlert();
       unsubKillSwitch();
       unsubGlobalKillSwitch();
       unsubAiBehavior();
       unsubPopup();
       unsubUsers();
-      unsubReqs();
       unsubPromos();
       unsubAudit();
       unsubSessions();
@@ -1031,7 +1116,18 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
       unsubWalletTxs();
       unsubRoles();
     };
-  }, [isPrimarySuperAdmin, fetchKeyRotatorStatus, fetchSystemHealth]);
+  }, [isPrimarySuperAdmin, fetchKeyRotatorStatus, fetchSystemHealth, fetchFirebaseUsage]);
+
+  useEffect(() => {
+    setClientFirebaseUsage(getClientFirebaseUsageSnapshot());
+    return subscribeClientFirebaseUsage(() => {
+      setClientFirebaseUsage(getClientFirebaseUsageSnapshot());
+    });
+  }, []);
+
+  useEffect(() => {
+    void loadRazorpayAdminData();
+  }, [loadRazorpayAdminData]);
 
   useEffect(() => {
     if (
@@ -1042,10 +1138,23 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
     ) {
       void fetchSystemHealth(false);
     }
+    if (activePage === 'firebase_usage' || activePage === 'overview') {
+      void fetchFirebaseUsage();
+    }
+    if (activePage === 'payments' || activePage === 'overview' || activePage === 'reports') {
+      void loadRazorpayAdminData();
+    }
     if (activePage === 'keys' && isPrimarySuperAdmin) {
       void fetchKeyRotatorStatus();
     }
-  }, [activePage, isPrimarySuperAdmin, fetchKeyRotatorStatus, fetchSystemHealth]);
+  }, [
+    activePage,
+    isPrimarySuperAdmin,
+    fetchKeyRotatorStatus,
+    fetchSystemHealth,
+    fetchFirebaseUsage,
+    loadRazorpayAdminData,
+  ]);
 
   // Reconcile persisted Firestore admin runtime switches/quotas/behavior into server memory after container restarts
   useEffect(() => {
@@ -1093,36 +1202,6 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
     return () => unsubHist();
   }, [historyTargetUser]);
 
-  useEffect(() => {
-    const cleanVpa = upiVpa.trim() || DEFAULT_PAYMENT_SETTINGS.upiVpa;
-    const cleanName = merchantName.trim() || DEFAULT_PAYMENT_SETTINGS.merchantName;
-    const sampleAmount = PERMANENT_PLAN_PRICES_INR.pro;
-    const previewUri = buildUpiPaymentUri({
-      vpa: cleanVpa,
-      merchantName: cleanName,
-      amountInr: sampleAmount,
-      transactionNote: 'AI Memory Pass Plan',
-    });
-
-    let active = true;
-    QRCode.toDataURL(previewUri, {
-      width: 220,
-      margin: 2,
-      errorCorrectionLevel: 'M',
-      color: { dark: '#07090D', light: '#FFFFFF' },
-    })
-      .then((url) => {
-        if (active) setDynamicPreviewQr(url);
-      })
-      .catch(() => {
-        if (active) setDynamicPreviewQr('');
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [upiVpa, merchantName, pricingSettings.proPriceInr]);
-
   const analytics = useMemo(() => {
     const now = Date.now();
     const todayKey = getTodayIstDateKey();
@@ -1160,16 +1239,6 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
       return sum + Number(u.monthlyMessagesUsed || 0);
     }, 0);
 
-    const verifiedRevenueInr = safeRequests
-      .filter((r) => r?.status === 'approved')
-      .reduce((sum, r) => sum + Number(r?.amountInr || 0), 0);
-    const approvedCount = safeRequests.filter((r) => r?.status === 'approved').length;
-    const pendingCount = safeRequests.filter((r) => r?.status === 'pending').length;
-    const rejectedCount = safeRequests.filter((r) => r?.status === 'rejected').length;
-    const enabledAppsCount = UNIVERSAL_APP_REGISTRY.filter(
-      (a) => safeMasterApps[a.name] !== false
-    ).length;
-
     return {
       totalUsers,
       freeUsers,
@@ -1180,46 +1249,20 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
       expiredPaidUsers,
       dailyMessagesToday,
       monthlyMessagesThisMonth,
-      verifiedRevenueInr,
-      approvedCount,
-      pendingCount,
-      rejectedCount,
-      enabledAppsCount,
+      verifiedRevenueInr: razorpaySummary.netRevenueInr,
+      approvedCount: razorpaySummary.successfulCount,
+      pendingCount: razorpaySummary.pendingCount,
+      rejectedCount: razorpaySummary.failedCount + razorpaySummary.cancelledCount,
     };
-  }, [safeUsers, safeRequests, safeMasterApps]);
+  }, [safeUsers, razorpaySummary]);
 
-  const userMap = useMemo(() => {
-    const map = new Map<string, UserProfile>();
-    for (const u of safeUsers) {
-      if (u?.uid) map.set(u.uid, u);
+  const latestOrderByUser = useMemo(() => {
+    const map = new Map<string, RazorpayOrderRecord>();
+    for (const o of safeOrders) {
+      if (o?.uid && !map.has(o.uid)) map.set(o.uid, o);
     }
     return map;
-  }, [safeUsers]);
-
-  const latestRequestByUser = useMemo(() => {
-    const map = new Map<string, PaymentVerificationRequest>();
-    for (const r of safeRequests) {
-      if (r?.uid && !map.has(r.uid)) map.set(r.uid, r);
-    }
-    return map;
-  }, [safeRequests]);
-
-  const filteredRequests = useMemo(() => {
-    const q = utrSearch.trim().toLowerCase();
-    const base =
-      utrFilter === 'pending'
-        ? safeRequests.filter((r) => r?.status === 'pending')
-        : safeRequests;
-    if (!q) return base;
-    return base.filter(
-      (r) =>
-        (r?.userEmail || '').toLowerCase().includes(q) ||
-        (r?.userName || '').toLowerCase().includes(q) ||
-        (r?.utrNumber || '').toLowerCase().includes(q) ||
-        (r?.transactionRef || '').toLowerCase().includes(q) ||
-        (r?.promoCode || '').toLowerCase().includes(q)
-    );
-  }, [safeRequests, utrFilter, utrSearch]);
+  }, [safeOrders]);
 
   const filteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
@@ -1232,29 +1275,16 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
     if (!q) return base;
     return base.filter((u) => {
       if (!u) return false;
-      const latestReq = latestRequestByUser.get(u.uid);
+      const latestOrd = latestOrderByUser.get(u.uid);
       return (
         (u.email || '').toLowerCase().includes(q) ||
         (u.phone || '').toLowerCase().includes(q) ||
         (u.name || '').toLowerCase().includes(q) ||
-        (latestReq?.utrNumber || '').toLowerCase().includes(q)
+        (latestOrd?.orderId || '').toLowerCase().includes(q) ||
+        (latestOrd?.paymentId || '').toLowerCase().includes(q)
       );
     });
-  }, [safeUsers, userPlanFilter, userSearch, latestRequestByUser]);
-
-  const filteredApps = useMemo(() => {
-    const q = appSearch.trim().toLowerCase();
-    return UNIVERSAL_APP_REGISTRY.filter((entry) => {
-      const catOk = appCategoryFilter === 'All' || entry.category === appCategoryFilter;
-      if (!catOk) return false;
-      if (!q) return true;
-      return (
-        entry.name.toLowerCase().includes(q) ||
-        entry.category.toLowerCase().includes(q) ||
-        entry.packageName.toLowerCase().includes(q)
-      );
-    });
-  }, [appSearch, appCategoryFilter]);
+  }, [safeUsers, userPlanFilter, userSearch, latestOrderByUser]);
 
   const tokenLeaderboardUsers = useMemo(
     () => [...safeUsers].sort((a, b) => (b?.totalTokensUsed ?? 0) - (a?.totalTokensUsed ?? 0)),
@@ -1331,24 +1361,37 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
         validUntil: p.validUntil,
         active: p.active,
       })),
-      pendingUtrs: safeRequests
-        .filter((r) => r?.status === 'pending')
-        .slice(0, 25)
-        .map((r) => ({
-          id: r.id,
-          uid: r.uid,
-          userEmail: r.userEmail || '',
-          userName: r.userName || '',
-          requestedPlan: r.requestedPlan,
-          amountInr: r.amountInr,
-          utrNumber: r.utrNumber || '',
-          promoCode: r.promoCode || '',
-          createdAt: r.createdAt,
-        })),
-      disabledMasterApps: Object.entries(safeMasterApps)
-        .filter(([, enabled]) => enabled === false)
-        .map(([name]) => name),
+      razorpaySummary,
+      razorpayMode: razorpayConfig?.mode || 'sandbox',
+      recentRazorpayOrders: safeOrders.slice(0, 25).map((o) => ({
+        orderId: o.orderId,
+        paymentId: o.paymentId || '',
+        uid: o.uid,
+        userEmail: o.userEmail || '',
+        requestedPlan: o.requestedPlan,
+        finalAmountInr: o.finalAmountInr,
+        status: o.status,
+        mode: o.mode,
+        promoCode: o.promoCode || '',
+        createdAt: o.createdAt,
+      })),
       usersSummary: withToday.slice(0, 50),
+      firebaseFreeTier: {
+        pacificDateKey: clientFirebaseUsage.pacificDateKey,
+        readsToday:
+          clientFirebaseUsage.readsToday + (serverFirebaseUsage?.serverReadsToday ?? 0),
+        readsLimitDaily: SPARK_FREE_TIER_LIMITS.firestoreReadsPerDay,
+        writesToday:
+          clientFirebaseUsage.writesToday + (serverFirebaseUsage?.serverWritesToday ?? 0),
+        writesLimitDaily: SPARK_FREE_TIER_LIMITS.firestoreWritesPerDay,
+        deletesToday:
+          clientFirebaseUsage.deletesToday + (serverFirebaseUsage?.serverDeletesToday ?? 0),
+        deletesLimitDaily: SPARK_FREE_TIER_LIMITS.firestoreDeletesPerDay,
+        snapshotDeliveriesToday: clientFirebaseUsage.snapshotDeliveriesToday,
+        activeListenersCount: clientFirebaseUsage.activeListenersCount,
+        authTotalUsers: serverFirebaseUsage?.authUsersCount ?? safeUsers.length,
+        authMauLimitMonthly: SPARK_FREE_TIER_LIMITS.authMauPerMonth,
+      },
       ...(isPrimarySuperAdmin
         ? {
             keySlotsSummary: safeKeySlots.map((s) => ({
@@ -1374,8 +1417,11 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
     broadcastAlert,
     popupBanner,
     safePromos,
-    safeRequests,
-    safeMasterApps,
+    razorpaySummary,
+    razorpayConfig?.mode,
+    safeOrders,
+    clientFirebaseUsage,
+    serverFirebaseUsage,
     isPrimarySuperAdmin,
     safeKeySlots,
   ]);
@@ -1443,132 +1489,75 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
     );
   }, [safeAuditLogs, auditCategoryFilter, auditSearch]);
 
-  // Action Handlers
-  const handleSavePaymentConfig = async (e: React.FormEvent) => {
-    e.preventDefault();
+  // Razorpay Action Handlers
+  const handleSaveRazorpaySettings = async (patch: {
+    gatewayMode?: PaymentGatewayMode;
+    paymentsEnabled?: boolean;
+    merchantName?: string;
+  }) => {
     if (!canManageFinance) {
-      setAdminError('Your admin role does not have permission to edit payment settings.');
+      setAdminError('Your admin role does not have permission to edit Razorpay settings.');
       return;
     }
     setAdminError('');
-    const cleanVpa = upiVpa.trim();
-    const cleanName = merchantName.trim();
-    if (!cleanVpa.includes('@') || cleanVpa.length < 4) {
-      setAdminError('Enter a valid UPI VPA ID (e.g. 9580065311@ptyes).');
-      return;
-    }
-    if (!cleanName) {
-      setAdminError('Merchant name cannot be empty.');
-      return;
-    }
-    if (qrMode === 'custom' && !customQrUrl) {
-      setAdminError('Upload a custom QR image first or switch to Dynamic QR.');
-      return;
-    }
-
-    setIsSavingPayment(true);
     try {
-      await savePaymentSettings(adminEmail, {
-        upiVpa: cleanVpa,
-        merchantName: cleanName,
-        proPriceInr: pricingSettings.proPriceInr,
-        ultraPriceInr: pricingSettings.ultraPriceInr,
-        paymentsEnabled,
-        qrMode,
-        customQrUrl,
-        customQrStoragePath,
+      const updatedCfg = await updateAdminRazorpaySettings({
+        adminEmail,
+        ...patch,
       });
+      setRazorpayConfig(updatedCfg);
+      await savePaymentSettings(
+        adminEmail,
+        buildPaymentSettingsPatchFromConfig(updatedCfg, adminEmail)
+      );
       await appendAdminAuditLog({
         category: 'payment',
-        action: 'Updated UPI & QR Settings',
-        details: `UPI: ${cleanVpa}, Merchant: ${cleanName}, Mode: ${qrMode}, Enabled: ${paymentsEnabled}`,
+        action: 'Updated Razorpay Gateway Settings',
+        details: `Mode: ${updatedCfg.mode.toUpperCase()}, Enabled: ${updatedCfg.paymentsEnabled}, Merchant: ${updatedCfg.merchantName}`,
         actorEmail: adminEmail,
       });
-      showToast('UPI VPA & QR settings updated live across all checkouts.');
+      showToast(
+        `Razorpay updated (${updatedCfg.mode.toUpperCase()} · ${updatedCfg.paymentsEnabled ? 'ON' : 'PAUSED'}).`
+      );
     } catch (err) {
-      setAdminError(err instanceof Error ? err.message : 'Unable to save payment settings.');
-    } finally {
-      setIsSavingPayment(false);
+      setAdminError(err instanceof Error ? err.message : 'Unable to save Razorpay settings.');
     }
   };
 
-  const handleUploadCustomQr = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleRefreshRazorpayOrder = async (orderId: string) => {
     if (!canManageFinance) {
-      setAdminError('Your admin role does not have permission to upload checkout QR codes.');
-      e.target.value = '';
-      return;
-    }
-    if (!file.type.startsWith('image/')) {
-      setAdminError('Select a valid image file (PNG, JPG, WebP).');
+      setAdminError('Your admin role does not have permission to reconcile Razorpay orders.');
       return;
     }
     setAdminError('');
-    setQrUploadPct(0);
     try {
-      const uploaded = await uploadAdminCustomQr(adminUid, file, setQrUploadPct);
-      setCustomQrUrl(uploaded.downloadUrl);
-      setCustomQrStoragePath(uploaded.storagePath);
-      setQrMode('custom');
-
-      await savePaymentSettings(adminEmail, {
-        upiVpa: upiVpa.trim() || paymentSettings.upiVpa,
-        merchantName: merchantName.trim() || paymentSettings.merchantName,
-        proPriceInr: pricingSettings.proPriceInr,
-        ultraPriceInr: pricingSettings.ultraPriceInr,
-        paymentsEnabled,
-        qrMode: 'custom',
-        customQrUrl: uploaded.downloadUrl,
-        customQrStoragePath: uploaded.storagePath,
-      });
-      await appendAdminAuditLog({
-        category: 'payment',
-        action: 'Uploaded Custom Checkout QR',
-        details: `Activated custom QR image (${file.name})`,
-        actorEmail: adminEmail,
-      });
-      showToast('Custom QR image uploaded and activated.');
+      const result = await refreshAdminRazorpayOrder(adminEmail, orderId);
+      await loadRazorpayAdminData();
+      showToast(result.detail || `Synced ${orderId}.`);
     } catch (err) {
-      setAdminError(err instanceof Error ? err.message : 'QR upload failed.');
-    } finally {
-      setQrUploadPct(null);
+      setAdminError(err instanceof Error ? err.message : 'Unable to sync order status.');
     }
   };
 
-  const handleTogglePaymentsInstant = async () => {
+  const handleRefundRazorpayOrder = async (orderId: string, reason: string) => {
     if (!canManageFinance) {
-      setAdminError('Your admin role does not have permission to toggle payments.');
+      setAdminError('Your admin role does not have permission to issue Razorpay refunds.');
       return;
     }
-    if (isTogglingPaymentsRef.current) return;
-    isTogglingPaymentsRef.current = true;
-    const nextState = !paymentsEnabled;
-    setPaymentsEnabled(nextState);
     setAdminError('');
     try {
-      await savePaymentSettings(adminEmail, {
-        upiVpa: upiVpa.trim() || paymentSettings.upiVpa,
-        merchantName: merchantName.trim() || paymentSettings.merchantName,
-        proPriceInr: pricingSettings.proPriceInr,
-        ultraPriceInr: pricingSettings.ultraPriceInr,
-        paymentsEnabled: nextState,
-        qrMode,
-        customQrUrl,
-        customQrStoragePath,
-      });
+      await refundAdminRazorpayOrder(adminEmail, orderId, reason);
       await appendAdminAuditLog({
         category: 'payment',
-        action: nextState ? 'Enabled User Payments' : 'Paused User Payments',
-        details: `Global checkout payment toggle set to ${nextState ? 'ON' : 'OFF'}`,
+        action: 'Issued Razorpay Refund',
+        details: `Order ${orderId} · Reason: ${reason}`,
+        targetId: orderId,
         actorEmail: adminEmail,
       });
-      showToast(nextState ? 'User payments enabled.' : 'User payments paused.');
+      await loadRazorpayAdminData();
+      showToast(`Refund processed for order ${orderId}.`);
     } catch (err) {
-      setPaymentsEnabled(!nextState);
-      setAdminError(err instanceof Error ? err.message : 'Failed to toggle payments.');
-    } finally {
-      isTogglingPaymentsRef.current = false;
+      setAdminError(err instanceof Error ? err.message : 'Unable to issue Razorpay refund.');
     }
   };
 
@@ -1594,14 +1583,12 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
         ultraSubtitle: ultraSubtitleInput.trim(),
       });
       await savePaymentSettings(adminEmail, {
-        upiVpa: paymentSettings.upiVpa,
-        merchantName: paymentSettings.merchantName,
+        gateway: 'razorpay',
+        gatewayMode: razorpayConfig?.mode || paymentSettings.gatewayMode || 'sandbox',
+        merchantName: razorpayConfig?.merchantName || paymentSettings.merchantName,
         proPriceInr: proVal,
         ultraPriceInr: ultraVal,
         paymentsEnabled: paymentSettings.paymentsEnabled,
-        qrMode: paymentSettings.qrMode,
-        customQrUrl: paymentSettings.customQrUrl,
-        customQrStoragePath: paymentSettings.customQrStoragePath,
       });
       await appendAdminAuditLog({
         category: 'pricing',
@@ -1693,67 +1680,6 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
     }
   };
 
-  const handleApproveUtr = async (
-    req: PaymentVerificationRequest,
-    plan: Exclude<PlanTier, 'free'>
-  ) => {
-    if (!canManageFinance) {
-      setAdminError('Your admin role does not have permission to approve UTR payments.');
-      return;
-    }
-    setAdminError('');
-    setBusyRowId(req.id);
-    try {
-      await adminApprovePaymentRequest(
-        req,
-        plan,
-        `Verified & approved by ${adminEmail}`,
-        adminEmail
-      );
-      await appendAdminAuditLog({
-        category: 'payment',
-        action: `Approved UTR -> ${plan.toUpperCase()}`,
-        details: `User ${req.userEmail || req.uid} | UTR ${req.utrNumber} | ₹${req.amountInr}`,
-        targetId: req.uid,
-        actorEmail: adminEmail,
-      });
-      showToast(`Approved ${req.userEmail || req.userName} to ${plan.toUpperCase()} (30-day cycle).`);
-    } catch (err) {
-      setAdminError(err instanceof Error ? err.message : 'Failed to approve UTR.');
-    } finally {
-      setBusyRowId(null);
-    }
-  };
-
-  const handleRejectUtr = async (req: PaymentVerificationRequest) => {
-    if (!canManageFinance) {
-      setAdminError('Your admin role does not have permission to reject UTR payments.');
-      return;
-    }
-    setAdminError('');
-    setBusyRowId(req.id);
-    try {
-      await adminRejectPaymentRequest(
-        req,
-        true,
-        `Rejected by ${adminEmail}`,
-        adminEmail
-      );
-      await appendAdminAuditLog({
-        category: 'payment',
-        action: 'Rejected UTR & Set Free',
-        details: `User ${req.userEmail || req.uid} | UTR ${req.utrNumber} | ₹${req.amountInr}`,
-        targetId: req.uid,
-        actorEmail: adminEmail,
-      });
-      showToast(`Rejected UTR ${req.utrNumber}.`);
-    } catch (err) {
-      setAdminError(err instanceof Error ? err.message : 'Failed to reject UTR.');
-    } finally {
-      setBusyRowId(null);
-    }
-  };
-
   const handleUserPlanChange = async (
     user: UserProfile,
     nextPlan: PlanTier,
@@ -1824,78 +1750,6 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
       setAdminError(err instanceof Error ? err.message : 'Failed to update suspension status.');
     } finally {
       setBusyRowId(null);
-    }
-  };
-
-  const handleToggleSingleMasterApp = async (appName: string) => {
-    if (isReadOnlyAdmin) {
-      setAdminError('Read-Only Admin accounts cannot toggle master app switches.');
-      return;
-    }
-    if (isSavingAppsRef.current) return;
-    isSavingAppsRef.current = true;
-    const prevMap = safeMasterApps;
-    const nextMap = {
-      ...safeMasterApps,
-      [appName]: safeMasterApps[appName] === false ? true : false,
-    };
-    setMasterApps(nextMap);
-    setIsSavingApps(true);
-    try {
-      await saveAppMasterSwitches(adminEmail, nextMap);
-      try {
-        await appendAdminAuditLog({
-          category: 'apps',
-          action: `Master Switch: ${appName} ${nextMap[appName] ? 'ON' : 'OFF'}`,
-          details: `Global availability for ${appName} set to ${nextMap[appName] ? 'Enabled' : 'Disabled'}`,
-          targetId: appName,
-          actorEmail: adminEmail,
-        });
-      } catch {
-        // Non-fatal
-      }
-    } catch (err) {
-      setMasterApps(prevMap);
-      setAdminError(err instanceof Error ? err.message : 'Failed to save app switch.');
-    } finally {
-      isSavingAppsRef.current = false;
-      setIsSavingApps(false);
-    }
-  };
-
-  const handleBatchMasterApps = async (targetState: boolean) => {
-    if (isReadOnlyAdmin) {
-      setAdminError('Read-Only Admin accounts cannot batch-update master app switches.');
-      return;
-    }
-    if (isSavingAppsRef.current) return;
-    isSavingAppsRef.current = true;
-    const prevMap = safeMasterApps;
-    const nextMap = { ...safeMasterApps };
-    for (const app of filteredApps) {
-      nextMap[app.name] = targetState;
-    }
-    setMasterApps(nextMap);
-    setIsSavingApps(true);
-    try {
-      await saveAppMasterSwitches(adminEmail, nextMap);
-      try {
-        await appendAdminAuditLog({
-          category: 'apps',
-          action: `Batch Master Switch (${targetState ? 'ON' : 'OFF'})`,
-          details: `Updated ${filteredApps.length} apps in ${appCategoryFilter} to ${targetState ? 'Enabled' : 'Disabled'}`,
-          actorEmail: adminEmail,
-        });
-      } catch {
-        // Non-fatal
-      }
-      showToast(`Turned ${targetState ? 'ON' : 'OFF'} ${filteredApps.length} apps globally.`);
-    } catch (err) {
-      setMasterApps(prevMap);
-      setAdminError(err instanceof Error ? err.message : 'Batch toggle failed.');
-    } finally {
-      isSavingAppsRef.current = false;
-      setIsSavingApps(false);
     }
   };
 
@@ -2661,8 +2515,8 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
       downloadUsersCsv(safeUsers);
       showToast(`Exported ${safeUsers.length} users to CSV.`);
     } else if (kind === 'payments') {
-      downloadPaymentsCsv(safeRequests);
-      showToast(`Exported ${safeRequests.length} payment/UTR records to CSV.`);
+      downloadRazorpayPaymentsCsv(safeOrders);
+      showToast(`Exported ${safeOrders.length} Razorpay payment records to CSV.`);
     } else {
       downloadTokenLeaderboardCsv(tokenLeaderboardUsers);
       showToast('Exported token leaderboard CSV.');
@@ -2750,14 +2604,12 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
           ultraSubtitle: nextUltraSub,
         });
         await savePaymentSettings(adminEmail, {
-          upiVpa: paymentSettings.upiVpa,
-          merchantName: paymentSettings.merchantName,
+          gateway: 'razorpay',
+          gatewayMode: razorpayConfig?.mode || paymentSettings.gatewayMode || 'sandbox',
+          merchantName: razorpayConfig?.merchantName || paymentSettings.merchantName,
           proPriceInr: nextPro,
           ultraPriceInr: nextUltra,
           paymentsEnabled: paymentSettings.paymentsEnabled,
-          qrMode: paymentSettings.qrMode,
-          customQrUrl: paymentSettings.customQrUrl,
-          customQrStoragePath: paymentSettings.customQrStoragePath,
         });
         await appendAdminAuditLog({
           category: 'pricing',
@@ -3133,44 +2985,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
       }
 
       case 'set_master_app_switch': {
-        const enabled = Boolean(p.enabled);
-        const isAll = p.batchScope === 'all' || String(p.appName || '').toUpperCase() === 'ALL';
-        const nextMap = { ...safeMasterApps };
-        if (isAll) {
-          for (const entry of UNIVERSAL_APP_REGISTRY) {
-            nextMap[entry.name] = enabled;
-          }
-          setMasterApps(nextMap);
-          await saveAppMasterSwitches(adminEmail, nextMap);
-          await appendAdminAuditLog({
-            category: 'apps',
-            action: `Copilot Batch Apps (${enabled ? 'ON' : 'OFF'})`,
-            details: `Set all 58 apps globally to ${enabled ? 'ON' : 'OFF'}`,
-            actorEmail: adminEmail,
-          });
-          showToast(`All 58 apps turned ${enabled ? 'ON' : 'OFF'} globally.`);
-          return `Set all ${UNIVERSAL_APP_REGISTRY.length} apps globally to ${enabled ? 'ON' : 'OFF'}.`;
-        }
-
-        const q = String(p.appName || '').trim().toLowerCase();
-        const match = UNIVERSAL_APP_REGISTRY.find(
-          (a) => a.name.toLowerCase() === q || a.name.toLowerCase().includes(q)
-        );
-        if (!match) {
-          throw new Error(`App "${String(p.appName || '')}" not found in 58-App registry.`);
-        }
-        nextMap[match.name] = enabled;
-        setMasterApps(nextMap);
-        await saveAppMasterSwitches(adminEmail, nextMap);
-        await appendAdminAuditLog({
-          category: 'apps',
-          action: `Copilot Master Switch: ${match.name} ${enabled ? 'ON' : 'OFF'}`,
-          details: `Global switch for ${match.name} set to ${enabled ? 'Enabled' : 'Disabled'}`,
-          targetId: match.name,
-          actorEmail: adminEmail,
-        });
-        showToast(`${match.name} globally ${enabled ? 'ON' : 'OFF'}.`);
-        return `Global master switch for ${match.name} set to ${enabled ? 'ON' : 'OFF'}.`;
+        return '58-App Hub automation was retired in the streamlined MVP release. Use Feature Kill-Switch to manage live MVP capabilities.';
       }
 
       case 'set_ai_behavior': {
@@ -3289,8 +3104,8 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                   }}
                   className={`w-full min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                     isActive
-                      ? 'bg-amber-500 text-white dark:bg-amber-400 dark:text-slate-950 font-semibold shadow-xs'
-                      : 'text-slate-700 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800/70'
+                      ? 'bg-blue-600 text-white dark:bg-sky-500/18 dark:text-sky-300 dark:ring-1 dark:ring-sky-400/35 font-semibold shadow-xs'
+                      : 'text-slate-700 hover:text-slate-950 hover:bg-slate-100/80 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800/70'
                   }`}
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
@@ -3300,25 +3115,25 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                   {item.id === 'payments' && analytics.pendingCount > 0 && (
                     <span
                       className={`font-mono tabular-nums text-[11px] font-bold ${
-                        isActive ? 'text-white dark:text-slate-950' : 'text-amber-600 dark:text-amber-400'
+                        isActive ? 'text-white dark:text-sky-300' : 'text-amber-600 dark:text-amber-400'
                       }`}
                     >
                       {analytics.pendingCount}
                     </span>
                   )}
-                  {item.id === 'scams' && scamMetrics.caught24h > 0 && (
+                  {item.id === 'scams' && (healthReport?.telemetry?.failedAdminAuthCount ?? 0) + (healthReport?.telemetry?.quotaBlockedCount ?? 0) > 0 && (
                     <span
                       className={`font-mono tabular-nums text-[11px] font-bold ${
-                        isActive ? 'text-white dark:text-slate-950' : 'text-rose-600 dark:text-rose-400'
+                        isActive ? 'text-white dark:text-sky-300' : 'text-rose-600 dark:text-rose-400'
                       }`}
                     >
-                      {scamMetrics.caught24h}
+                      {(healthReport?.telemetry?.failedAdminAuthCount ?? 0) + (healthReport?.telemetry?.quotaBlockedCount ?? 0)}
                     </span>
                   )}
                   {item.id === 'keys' && (
                     <span
                       className={`font-mono tabular-nums text-[11px] ${
-                        isActive ? 'text-white/90 dark:text-slate-950/90' : 'text-emerald-700 dark:text-emerald-400'
+                        isActive ? 'text-white/90 dark:text-sky-300' : 'text-emerald-700 dark:text-emerald-400'
                       }`}
                     >
                       {safeKeySlots.filter((s) => s?.enabled && s?.status === 'healthy').length}
@@ -3334,19 +3149,19 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
   );
 
   return (
-    <div className="min-h-dvh w-full bg-slate-50 dark:bg-[#090D14] text-slate-900 dark:text-slate-50 flex transition-colors">
+    <div className="min-h-dvh w-full cosmic-canvas text-slate-900 dark:text-slate-50 flex transition-colors">
       {/* Desktop Left Sidebar */}
-      <aside className="hidden md:flex w-64 shrink-0 flex-col justify-between border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1520] sticky top-0 h-dvh">
+      <aside className="hidden md:flex w-64 shrink-0 flex-col justify-between border-r border-slate-200/80 dark:border-slate-800/80 cosmic-glass sticky top-0 h-dvh">
         <div className="p-4 space-y-5 overflow-y-auto">
           <div className="flex items-center gap-3 px-1">
-            <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-400/15 border border-amber-300 dark:border-amber-400/40 flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+            <div className="w-9 h-9 rounded-xl bg-blue-600/10 dark:bg-sky-400/15 border border-blue-500/25 dark:border-sky-400/35 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5 text-blue-600 dark:text-sky-400" />
             </div>
             <div className="min-w-0">
               <p className="font-display text-sm font-bold text-slate-900 dark:text-white truncate">
                 AI Memory Pass
               </p>
-              <p className="text-[11px] text-amber-700 dark:text-amber-400 font-semibold">
+              <p className="text-[11px] text-blue-700 dark:text-sky-400 font-semibold">
                 {effectiveAdminRole === 'super_admin'
                   ? 'Super Admin Console'
                   : effectiveAdminRole === 'admin'
@@ -3363,13 +3178,13 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
           <nav aria-label="Admin sections">{renderSidebarNav()}</nav>
         </div>
 
-        <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3 bg-white dark:bg-[#0F1520]">
+        <div className="p-4 border-t border-slate-200/80 dark:border-slate-800/80 space-y-3">
           {/* Theme Mode Toggle */}
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#090D14] border border-slate-200 dark:border-slate-800">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100/90 dark:bg-[#090D14]/90 border border-slate-200 dark:border-slate-800">
             <button
               type="button"
               onClick={() => onSetTheme('light')}
-              className={`min-h-[34px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+              className={`min-h-[34px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
                 theme === 'light'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
@@ -3381,13 +3196,13 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
             <button
               type="button"
               onClick={() => onSetTheme('dark')}
-              className={`min-h-[34px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+              className={`min-h-[34px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
                 theme === 'dark'
                   ? 'bg-slate-800 text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
               }`}
             >
-              <Moon className="w-3.5 h-3.5 text-amber-400" />
+              <Moon className="w-3.5 h-3.5 text-sky-400" />
               <span>Dark</span>
             </button>
           </div>
@@ -3404,9 +3219,9 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
           <button
             type="button"
             onClick={() => void onSignOut()}
-            className="w-full min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            className="w-full min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white flex items-center justify-center gap-2 whitespace-nowrap transition-colors cursor-pointer"
           >
-            <LogOut className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+            <LogOut className="w-4 h-4 text-blue-600 dark:text-sky-400" />
             <span>Secure Logout</span>
           </button>
         </div>
@@ -3416,16 +3231,16 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
       {mobileNavOpen && (
         <div
           onClick={() => setMobileNavOpen(false)}
-          className="md:hidden fixed inset-0 z-50 bg-slate-950/60 flex"
+          className="md:hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-72 max-w-[85vw] h-full bg-white dark:bg-[#0F1520] border-r border-slate-200 dark:border-slate-800 flex flex-col justify-between p-4 overflow-y-auto"
+            className="w-72 max-w-[85vw] h-full cosmic-glass border-r border-slate-200 dark:border-slate-800 flex flex-col justify-between p-4 overflow-y-auto"
           >
             <div className="space-y-5">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2.5">
-                  <ShieldCheck className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+                  <ShieldCheck className="w-5 h-5 text-blue-600 dark:text-sky-400" />
                   <span className="font-display text-sm font-bold text-slate-900 dark:text-white">
                     All Admin Pages
                   </span>
@@ -3448,7 +3263,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col min-h-dvh">
         {/* Crisp Top Header Bar */}
-        <header className="sticky top-0 z-20 h-16 px-4 sm:px-8 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1520] flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-20 h-16 px-4 sm:px-8 border-b border-slate-200/80 dark:border-slate-800/80 cosmic-glass flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -3463,7 +3278,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                 {currentNavDef?.label || 'Overview & Exports'}
               </h1>
               <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate hidden sm:block">
-                Zeeshan Super-Admin Command Center · {currentNavDef?.section || 'Core & Overview'}
+                Super-Admin Command Center · {currentNavDef?.section || 'Core & Overview'}
               </p>
             </div>
           </div>
@@ -3474,7 +3289,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
               type="button"
               onClick={() => setCopilotOpen(true)}
               aria-label="Open Admin AI Command Copilot"
-              className="min-h-[40px] px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer shadow-xs"
             >
               <Sparkles className="w-4 h-4" />
               <span className="hidden sm:inline">AI Copilot</span>
@@ -3485,7 +3300,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
               type="button"
               onClick={onToggleTheme}
               aria-label={theme === 'dark' ? 'Switch to White Theme' : 'Switch to Dark Theme'}
-              className="min-h-[40px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="min-h-[40px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
             >
               {theme === 'dark' ? (
                 <>
@@ -3503,7 +3318,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
             <button
               type="button"
               onClick={() => void onSignOut()}
-              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-900 dark:border-slate-700 text-white text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-900 dark:border-slate-700 text-white text-xs font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
               <span>Logout</span>
@@ -3512,7 +3327,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
         </header>
 
         {/* Mobile Horizontal Page Tabs Bar for Instant Switching */}
-        <div className="md:hidden border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1520] px-3 py-2 flex items-center gap-1.5 overflow-x-auto">
+        <div className="md:hidden border-b border-slate-200/80 dark:border-slate-800/80 cosmic-glass px-3 py-2 flex items-center gap-1.5 overflow-x-auto">
           {visibleNavItems.map((item) => {
             const isActive = activePage === item.id;
             return (
@@ -3522,7 +3337,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                 onClick={() => setActivePage(item.id)}
                 className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0 ${
                   isActive
-                    ? 'bg-amber-500 text-white dark:bg-amber-400 dark:text-slate-950'
+                    ? 'bg-blue-600 text-white dark:bg-sky-500 dark:text-slate-950'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
                 }`}
               >
@@ -3577,7 +3392,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
           {activePage === 'overview' && (
             <div className="space-y-6">
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
-                <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
+                <div className="cosmic-card rounded-2xl p-5">
                   <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
                     <span>Total Users</span>
                     <Users className="w-4 h-4 text-slate-500 dark:text-slate-400" />
@@ -3590,7 +3405,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                   </p>
                 </div>
 
-                <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
+                <div className="cosmic-card rounded-2xl p-5">
                   <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
                     <span>Free Plan (₹0)</span>
                     <span className="font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400">
@@ -3607,14 +3422,14 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                   </p>
                 </div>
 
-                <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
+                <div className="cosmic-card rounded-2xl p-5">
                   <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
                     <span>Pro (₹{PERMANENT_PLAN_PRICES_INR.pro})</span>
-                    <span className="font-mono text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                    <span className="font-mono text-[11px] font-semibold text-blue-600 dark:text-sky-400">
                       PRO
                     </span>
                   </div>
-                  <p className="mt-3 font-mono tabular-nums text-2xl sm:text-3xl font-bold text-amber-700 dark:text-amber-300">
+                  <p className="mt-3 font-mono tabular-nums text-2xl sm:text-3xl font-bold text-blue-700 dark:text-sky-300">
                     {isLoadingData ? '—' : analytics.proUsers.toLocaleString('en-IN')}
                   </p>
                   <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
@@ -3624,7 +3439,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                   </p>
                 </div>
 
-                <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
+                <div className="cosmic-card rounded-2xl p-5">
                   <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
                     <span>Ultra (₹{PERMANENT_PLAN_PRICES_INR.ultra})</span>
                     <Crown className="w-4 h-4 text-amber-600 dark:text-amber-400" />
@@ -3639,7 +3454,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                   </p>
                 </div>
 
-                <div className="col-span-2 sm:col-span-1 rounded-2xl bg-white dark:bg-[#131A26] border border-emerald-300 dark:border-emerald-700/80 p-5 shadow-xs dark:shadow-none">
+                <div className="col-span-2 sm:col-span-1 cosmic-card cosmic-card-glow rounded-2xl p-5 border-emerald-300/80 dark:border-emerald-700/80">
                   <div className="flex items-center justify-between text-xs font-medium text-emerald-700 dark:text-emerald-300">
                     <span>Verified Revenue</span>
                     <IndianRupee className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
@@ -3654,8 +3469,8 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
               </div>
 
               {/* Real AI Messages, Gemini Runtime & System Health Summary */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="cosmic-card rounded-2xl p-5">
                   <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
                     <span>AI Messages (Today / Month)</span>
                     <BarChart3 className="w-4 h-4 text-sky-600 dark:text-sky-400" />
@@ -3669,10 +3484,10 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                   </p>
                 </div>
 
-                <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
+                <div className="cosmic-card rounded-2xl p-5">
                   <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
                     <span>Gemini API Usage &amp; Errors</span>
-                    <Coins className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                    <Coins className="w-4 h-4 text-blue-600 dark:text-sky-400" />
                   </div>
                   <p className="mt-2.5 font-mono tabular-nums text-xl font-bold text-slate-900 dark:text-white">
                     {healthReport?.keyVaultSummary
@@ -3687,8 +3502,35 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
 
                 <button
                   type="button"
+                  onClick={() => setActivePage('firebase_usage')}
+                  className="text-left cosmic-card hover:border-blue-500 dark:hover:border-sky-400 rounded-2xl p-5 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
+                    <span>Firebase Free Tier (Spark)</span>
+                    <Database className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                  </div>
+                  <p className="mt-2.5 font-mono tabular-nums text-xl font-bold text-slate-900 dark:text-white">
+                    {(
+                      clientFirebaseUsage.readsToday +
+                      (serverFirebaseUsage?.serverReadsToday ?? 0)
+                    ).toLocaleString('en-IN')}
+                    R ·{' '}
+                    {(
+                      clientFirebaseUsage.writesToday +
+                      (serverFirebaseUsage?.serverWritesToday ?? 0)
+                    ).toLocaleString('en-IN')}
+                    W
+                  </p>
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                    50K Reads · 20K Writes/day cap ({clientFirebaseUsage.activeListenersCount}{' '}
+                    live)
+                  </p>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setActivePage('health')}
-                  className="text-left rounded-2xl bg-white dark:bg-[#131A26] hover:border-amber-500 dark:hover:border-amber-400 border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none transition-colors cursor-pointer"
+                  className="text-left cosmic-card hover:border-blue-500 dark:hover:border-sky-400 rounded-2xl p-5 transition-colors cursor-pointer"
                 >
                   <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
                     <span>Live System Health</span>
@@ -3711,13 +3553,13 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                   <button
                     type="button"
                     onClick={() => setActivePage('keys')}
-                    className="text-left rounded-2xl bg-white dark:bg-[#131A26] hover:border-amber-500 dark:hover:border-amber-400 border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none transition-colors cursor-pointer"
+                    className="text-left cosmic-card hover:border-blue-500 dark:hover:border-sky-400 rounded-2xl p-5 transition-colors cursor-pointer"
                   >
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                         Gemini API Key Vault
                       </span>
-                      <KeyRound className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                      <KeyRound className="w-4 h-4 text-blue-600 dark:text-sky-400" />
                     </div>
                     <p className="mt-2 font-mono tabular-nums text-xl font-bold text-slate-900 dark:text-white">
                       {safeKeySlots.length} Key Slots
@@ -3732,19 +3574,19 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                   <button
                     type="button"
                     onClick={() => setActivePage('payments')}
-                    className="text-left rounded-2xl bg-white dark:bg-[#131A26] hover:border-amber-500 dark:hover:border-amber-400 border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none transition-colors cursor-pointer"
+                    className="text-left cosmic-card hover:border-blue-500 dark:hover:border-sky-400 rounded-2xl p-5 transition-colors cursor-pointer"
                   >
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                        UTR Verification Queue
+                        Razorpay Payments
                       </span>
-                      <ReceiptIndianRupee className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                      <CreditCard className="w-4 h-4 text-blue-600 dark:text-sky-400" />
                     </div>
                     <p className="mt-2 font-mono tabular-nums text-xl font-bold text-slate-900 dark:text-white">
-                      {analytics.pendingCount} Pending UTRs
+                      {analytics.approvedCount} Paid · {analytics.pendingCount} Open
                     </p>
                     <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 truncate">
-                      UPI: {paymentSettings.upiVpa}
+                      Mode: {(razorpayConfig?.mode || 'sandbox').toUpperCase()} · Net {formatInr(analytics.verifiedRevenueInr)}
                     </p>
                   </button>
                 )}
@@ -3752,13 +3594,13 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                 <button
                   type="button"
                   onClick={() => setActivePage('tokens')}
-                  className="text-left rounded-2xl bg-white dark:bg-[#131A26] hover:border-amber-500 dark:hover:border-amber-400 border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none transition-colors cursor-pointer"
+                  className="text-left cosmic-card hover:border-blue-500 dark:hover:border-sky-400 rounded-2xl p-5 transition-colors cursor-pointer"
                 >
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                       AI Usage &amp; Cost Analytics
                     </span>
-                    <Coins className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                    <Coins className="w-4 h-4 text-blue-600 dark:text-sky-400" />
                   </div>
                   <p className="mt-2 font-mono tabular-nums text-xl font-bold text-slate-900 dark:text-white">
                     {tokenSummary.totalTokens.toLocaleString('en-IN')}
@@ -3771,7 +3613,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                 <button
                   type="button"
                   onClick={() => setActivePage('sessions')}
-                  className="text-left rounded-2xl bg-white dark:bg-[#131A26] hover:border-amber-500 dark:hover:border-amber-400 border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none transition-colors cursor-pointer"
+                  className="text-left cosmic-card hover:border-blue-500 dark:hover:border-sky-400 rounded-2xl p-5 transition-colors cursor-pointer"
                 >
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
@@ -3780,45 +3622,45 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                     <Activity className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                   </div>
                   <p className="mt-2 font-mono tabular-nums text-xl font-bold text-slate-900 dark:text-white">
-                    {sessionMetrics.onlineCount} Online · {scamMetrics.caught24h} Scams
+                    {sessionMetrics.onlineCount} Active · {healthReport?.telemetry?.quotaBlockedCount ?? 0} Blocks
                   </p>
                   <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-                    Real-time device &amp; fraud monitor
+                    Real-time device &amp; risk monitor
                   </p>
                 </button>
               </div>
 
               {/* CSV Export Center */}
-              <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 sm:p-6 shadow-xs dark:shadow-none flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="cosmic-card rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                   <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
                     Export Financial &amp; User Data (CSV / Excel)
                   </h2>
-                  <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-                    Download UTF-8 Excel-compatible reports for users, verified UTR payments, and AI token consumption.
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-2.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => void handleExportCsv('users')}
-                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                    <span>Users CSV ({safeUsers.length})</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleExportCsv('payments')}
-                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    <span>Payments CSV ({safeRequests.length})</span>
-                  </button>
+                    <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+                      Download UTF-8 Excel-compatible reports for users, verified Razorpay payments, and AI token consumption.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void handleExportCsv('users')}
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-blue-600 dark:text-sky-400" />
+                      <span>Users CSV ({safeUsers.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleExportCsv('payments')}
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>Payments CSV ({safeOrders.length})</span>
+                    </button>
                   <button
                     type="button"
                     onClick={() => void handleExportCsv('tokens')}
-                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                     <span>Tokens CSV</span>
@@ -3826,17 +3668,17 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                 </div>
               </div>
 
-              {/* Universal Mobile & Vivo Share Link */}
-              <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 sm:p-6 shadow-xs dark:shadow-none flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              {/* Installable App Share Link */}
+              <div className="cosmic-card rounded-2xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
-                    <Smartphone className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                    <Smartphone className="w-4 h-4 text-blue-600 dark:text-sky-400" />
                     <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                      Mobile &amp; Vivo Universal App Link (PWA Ready)
+                      Installable App Share Link (PWA Ready)
                     </h2>
                   </div>
                   <p className="text-xs text-slate-600 dark:text-slate-300">
-                    Share this link with any Vivo (Funtouch OS / OriginOS), Android, or iPhone user. Opens full-screen as an installable mobile app.
+                    Share this link with any Android or mobile browser user to install and open the full-screen app experience.
                   </p>
                 </div>
                 <div className="flex items-center gap-2 w-full lg:w-auto">
@@ -3864,7 +3706,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                           window.setTimeout(() => setCopiedShareLink(false), 2000);
                         });
                     }}
-                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
+                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0"
                   >
                     {copiedShareLink ? (
                       <>
@@ -3887,7 +3729,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
           {activePage === 'reports' && (
             <ReportsAnalyticsPage
               users={safeUsers}
-              payments={safeRequests}
+              payments={safeOrders}
               sessions={safeSessions}
               healthReport={healthReport}
               todayIstKey={getTodayIstDateKey()}
@@ -3898,355 +3740,33 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
             />
           )}
 
-          {/* PAGE 2: UPI, QR & UTR QUEUE */}
+          {/* PAGE 2: RAZORPAY PAYMENT GATEWAY & TRANSACTIONS */}
           {activePage === 'payments' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              <div className="lg:col-span-4 rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 sm:p-6 shadow-xs dark:shadow-none space-y-5">
-                <div className="flex items-start justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-700/80">
-                  <div>
-                    <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                      UPI VPA &amp; QR Control
-                    </h2>
-                    <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-                      Live checkout configuration for all users.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={!canManageFinance}
-                    onClick={handleTogglePaymentsInstant}
-                    className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-50 ${
-                      paymentsEnabled
-                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                        : 'bg-rose-600 hover:bg-rose-700 text-white'
-                    }`}
-                  >
-                    <Power className="w-3.5 h-3.5" />
-                    <span>{paymentsEnabled ? 'ON' : 'Paused'}</span>
-                  </button>
-                </div>
-
-                <form onSubmit={handleSavePaymentConfig} className="space-y-4">
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
-                    Active UPI VPA ID
-                    <input
-                      type="text"
-                      disabled={!canManageFinance}
-                      value={upiVpa}
-                      onChange={(e) => setUpiVpa(e.target.value)}
-                      placeholder="9580065311@ptyes"
-                      className="mt-1.5 w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 disabled:opacity-60"
-                    />
-                  </label>
-
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
-                    Merchant Display Name
-                    <input
-                      type="text"
-                      disabled={!canManageFinance}
-                      value={merchantName}
-                      onChange={(e) => setMerchantName(e.target.value)}
-                      placeholder="Zeeshan"
-                      className="mt-1.5 w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 disabled:opacity-60"
-                    />
-                  </label>
-
-                  <div className="pt-2 space-y-3 border-t border-slate-200 dark:border-slate-700/80">
-                    <span className="block text-xs font-medium text-slate-700 dark:text-slate-200">
-                      Checkout QR Source
-                    </span>
-                    <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-[#0B1018] border border-slate-200 dark:border-slate-700">
-                      <button
-                        type="button"
-                        onClick={() => setQrMode('dynamic')}
-                        className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                          qrMode === 'dynamic'
-                            ? 'bg-amber-500 text-white dark:bg-amber-400 dark:text-slate-950'
-                            : 'text-slate-700 dark:text-slate-300'
-                        }`}
-                      >
-                        Dynamic UPI QR
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setQrMode('custom')}
-                        className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                          qrMode === 'custom'
-                            ? 'bg-amber-500 text-white dark:bg-amber-400 dark:text-slate-950'
-                            : 'text-slate-700 dark:text-slate-300'
-                        }`}
-                      >
-                        Custom Image QR
-                      </button>
-                    </div>
-
-                    <div className="flex flex-col items-center rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-200 dark:border-slate-700 p-4 text-center">
-                      <div className="p-2.5 rounded-xl bg-white border border-slate-200">
-                        {qrMode === 'custom' && customQrUrl ? (
-                          <img
-                            src={customQrUrl}
-                            referrerPolicy="no-referrer"
-                            alt="Custom Merchant QR"
-                            className="w-36 h-36 object-contain"
-                          />
-                        ) : dynamicPreviewQr ? (
-                          <img
-                            src={dynamicPreviewQr}
-                            alt={`Dynamic QR for ${upiVpa}`}
-                            className="w-36 h-36 object-contain"
-                          />
-                        ) : (
-                          <div className="w-36 h-36 flex items-center justify-center">
-                            <QrCode className="w-8 h-8 text-slate-400" />
-                          </div>
-                        )}
-                      </div>
-                      <p className="mt-2.5 text-[11px] font-mono text-slate-600 dark:text-slate-300 break-all">
-                        {qrMode === 'custom' && customQrUrl
-                          ? 'Active: Custom uploaded QR'
-                          : `Auto QR for ${upiVpa || paymentSettings.upiVpa}`}
-                      </p>
-
-                      <input
-                        ref={qrFileInputRef}
-                        type="file"
-                        accept="image/*"
-                        onChange={handleUploadCustomQr}
-                        className="hidden"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => qrFileInputRef.current?.click()}
-                        disabled={qrUploadPct !== null || !canManageFinance}
-                        className="mt-3 w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-semibold text-slate-900 dark:text-white flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                      >
-                        {qrUploadPct !== null ? (
-                          <>
-                            <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500" />
-                            <span>Uploading ({qrUploadPct}%)…</span>
-                          </>
-                        ) : (
-                          <>
-                            <Upload className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                            <span>Upload Custom QR Image</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={isSavingPayment || !canManageFinance}
-                    className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                  >
-                    {isSavingPayment ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <>
-                        <Save className="w-4 h-4" />
-                        <span>Save Payment Settings</span>
-                      </>
-                    )}
-                  </button>
-                </form>
-              </div>
-
-              <div className="lg:col-span-8 rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 overflow-hidden shadow-xs dark:shadow-none">
-                <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-700/80 space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <h2 className="font-display text-base sm:text-lg font-semibold text-slate-900 dark:text-white">
-                        UTR &amp; Payment Verification Queue
-                      </h2>
-                      <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-                        Verify user UTR references, promo discounts, and screenshots in one click.
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => void handleExportCsv('payments')}
-                        className="min-h-[40px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5 cursor-pointer shrink-0"
-                      >
-                        <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                        <span>CSV</span>
-                      </button>
-                      <div className="relative flex-1 sm:w-56">
-                        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                        <input
-                          type="text"
-                          value={utrSearch}
-                          onChange={(e) => setUtrSearch(e.target.value)}
-                          placeholder="Search email, UTR, promo…"
-                          className="w-full min-h-[40px] pl-9 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-[#0B1018] border border-slate-200 dark:border-slate-700 w-fit">
-                    <button
-                      type="button"
-                      onClick={() => setUtrFilter('pending')}
-                      className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                        utrFilter === 'pending'
-                          ? 'bg-amber-500 text-white dark:bg-amber-400 dark:text-slate-950'
-                          : 'text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      Pending ({analytics.pendingCount})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setUtrFilter('all')}
-                      className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                        utrFilter === 'all'
-                          ? 'bg-amber-500 text-white dark:bg-amber-400 dark:text-slate-950'
-                          : 'text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      All Submissions ({safeRequests.length})
-                    </button>
-                  </div>
-                </div>
-
-                {filteredRequests.length === 0 ? (
-                  <div className="p-10 text-center text-sm text-slate-600 dark:text-slate-300">
-                    {utrFilter === 'pending'
-                      ? 'No pending UTR requests right now.'
-                      : 'No UTR submissions match your search.'}
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="border-b border-slate-200 dark:border-slate-700/80 text-[11px] font-semibold text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-[#0F1520]">
-                          <th className="py-3 px-4">User &amp; Live Plan</th>
-                          <th className="py-3 px-4">UTR &amp; Amount</th>
-                          <th className="py-3 px-4">Proof</th>
-                          <th className="py-3 px-4">Submitted</th>
-                          <th className="py-3 px-4 text-right">Action</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200 dark:divide-slate-700/80 text-xs">
-                        {filteredRequests.map((req) => {
-                          const liveUser = userMap.get(req.uid);
-                          const livePlan = liveUser?.activePlan ?? req.currentPlan;
-                          const isBusy = busyRowId === req.id;
-
-                          return (
-                            <tr key={req.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 align-middle">
-                              <td className="py-3.5 px-4 min-w-[190px]">
-                                <p className="font-semibold text-slate-900 dark:text-white truncate max-w-[220px]">
-                                  {req.userEmail || req.userName}
-                                </p>
-                                <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300">
-                                  {req.userName} ·{' '}
-                                  <span className="uppercase font-semibold text-amber-700 dark:text-amber-400">
-                                    {livePlan}
-                                  </span>
-                                </p>
-                              </td>
-
-                              <td className="py-3.5 px-4 min-w-[210px]">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="font-semibold text-slate-900 dark:text-white">
-                                    {req.requestedPlan === 'ultra' ? 'Ultra Pro' : 'Pro'}
-                                  </span>
-                                  <span className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400 font-semibold">
-                                    {formatInr(req.amountInr)}
-                                  </span>
-                                  {req.promoCode && (
-                                    <span className="font-mono text-[11px] text-amber-700 dark:text-amber-300">
-                                      · {req.promoCode} (-{req.discountPercent}%)
-                                    </span>
-                                  )}
-                                  <span
-                                    className={`font-semibold capitalize ${
-                                      req.status === 'approved'
-                                        ? 'text-emerald-700 dark:text-emerald-400'
-                                        : req.status === 'rejected'
-                                          ? 'text-rose-700 dark:text-rose-400'
-                                          : 'text-amber-700 dark:text-amber-300'
-                                    }`}
-                                  >
-                                    · {req.status}
-                                  </span>
-                                </div>
-                                <p className="mt-1 font-mono text-[11px] text-slate-700 dark:text-slate-200">
-                                  {req.utrNumber === 'UPI_INTENT_PENDING'
-                                    ? 'Direct UPI (Pending Approval)'
-                                    : req.utrNumber === 'SCREENSHOT_ATTACHED'
-                                      ? 'Direct UPI (Screenshot Attached)'
-                                      : `UTR: ${req.utrNumber}`}
-                                </p>
-                              </td>
-
-                              <td className="py-3.5 px-4 whitespace-nowrap">
-                                {req.screenshotUrl ? (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setLightboxImage({
-                                        url: req.screenshotUrl!,
-                                        caption: `${req.userEmail} · UTR ${req.utrNumber} · ${formatInr(req.amountInr)}`,
-                                      })
-                                    }
-                                    className="min-h-[34px] px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs font-medium text-amber-700 dark:text-amber-300 flex items-center gap-1.5 cursor-pointer"
-                                  >
-                                    <ImageIcon className="w-3.5 h-3.5" />
-                                    <span>View Proof</span>
-                                  </button>
-                                ) : (
-                                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                                    No image
-                                  </span>
-                                )}
-                              </td>
-
-                              <td className="py-3.5 px-4 whitespace-nowrap font-mono tabular-nums text-[11px] text-slate-600 dark:text-slate-300">
-                                {formatDateTime(req.createdAt)}
-                              </td>
-
-                              <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                                <div className="inline-flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    disabled={isBusy || !canManageFinance}
-                                    onClick={() => handleApproveUtr(req, 'pro')}
-                                    className="min-h-[34px] px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
-                                  >
-                                    {isBusy ? '…' : 'Pro'}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isBusy || !canManageFinance}
-                                    onClick={() => handleApproveUtr(req, 'ultra')}
-                                    className="min-h-[34px] px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-50"
-                                  >
-                                    {isBusy ? '…' : 'Ultra'}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isBusy || !canManageFinance}
-                                    onClick={() => handleRejectUtr(req)}
-                                    className="min-h-[34px] px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/60 border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300 text-xs font-semibold cursor-pointer disabled:opacity-50"
-                                  >
-                                    Reject
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            </div>
+            <RazorpayPaymentsPage
+              config={razorpayConfig}
+              summary={razorpaySummary}
+              orders={safeOrders}
+              webhookEvents={razorpayWebhooks}
+              isLoading={isLoadingRazorpay}
+              canManageFinance={canManageFinance}
+              searchQuery={rzpSearch}
+              setSearchQuery={setRzpSearch}
+              statusFilter={rzpStatusFilter}
+              setStatusFilter={setRzpStatusFilter}
+              planFilter={rzpPlanFilter}
+              setPlanFilter={setRzpPlanFilter}
+              modeFilter={rzpModeFilter}
+              setModeFilter={setRzpModeFilter}
+              dateFrom={rzpDateFrom}
+              setDateFrom={setRzpDateFrom}
+              dateTo={rzpDateTo}
+              setDateTo={setRzpDateTo}
+              onRefreshDashboard={loadRazorpayAdminData}
+              onSaveGatewaySettings={handleSaveRazorpaySettings}
+              onRefreshOrder={handleRefreshRazorpayOrder}
+              onRefundOrder={handleRefundRazorpayOrder}
+              onExportCsv={() => void handleExportCsv('payments')}
+            />
           )}
 
           {/* PAGE 3: PERMANENT SUBSCRIPTION PLANS & USAGE ANALYTICS */}
@@ -4254,7 +3774,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
             <div className="space-y-6 max-w-4xl">
               {/* Live Subscription Lifecycle Metrics */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-4 shadow-xs dark:shadow-none">
+                <div className="cosmic-card rounded-2xl p-4">
                   <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
                     Active Paid Subs
                   </p>
@@ -4265,7 +3785,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                     Pro ({analytics.proUsers}) · Ultra ({analytics.ultraUsers})
                   </p>
                 </div>
-                <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-4 shadow-xs dark:shadow-none">
+                <div className="cosmic-card rounded-2xl p-4">
                   <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
                     Expired / Renewal Due
                   </p>
@@ -4276,7 +3796,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                     Auto-downgrades on cycle end
                   </p>
                 </div>
-                <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-4 shadow-xs dark:shadow-none">
+                <div className="cosmic-card rounded-2xl p-4">
                   <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
                     Daily Messages Today
                   </p>
@@ -4287,11 +3807,11 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                     IST date {getTodayIstDateKey()}
                   </p>
                 </div>
-                <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-4 shadow-xs dark:shadow-none">
+                <div className="cosmic-card rounded-2xl p-4">
                   <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
                     Monthly Cycle Msgs
                   </p>
-                  <p className="mt-2 font-mono tabular-nums text-2xl font-bold text-amber-700 dark:text-amber-300">
+                  <p className="mt-2 font-mono tabular-nums text-2xl font-bold text-blue-700 dark:text-sky-300">
                     {analytics.monthlyMessagesThisMonth.toLocaleString('en-IN')}
                   </p>
                   <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
@@ -4300,7 +3820,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                 </div>
               </div>
 
-              <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-6 sm:p-7 shadow-xs dark:shadow-none space-y-6">
+              <div className="cosmic-card rounded-2xl p-6 sm:p-7 space-y-6">
                 <div className="border-b border-slate-200 dark:border-slate-700/80 pb-4">
                   <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
                     Permanent Subscription Plans
@@ -4329,7 +3849,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                         <span className="text-sm font-semibold text-slate-900 dark:text-white">
                           Pro Plan ({PERMANENT_PAID_MONTHLY_QUOTAS.pro} msgs/mo)
                         </span>
-                        <span className="font-mono text-xs font-semibold text-amber-700 dark:text-amber-300">
+                        <span className="font-mono text-xs font-semibold text-blue-700 dark:text-sky-300">
                           Locked: {formatInr(PERMANENT_PLAN_PRICES_INR.pro)}
                         </span>
                       </div>
@@ -4350,12 +3870,12 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                           maxLength={160}
                           value={proSubtitleInput}
                           onChange={(e) => setProSubtitleInput(e.target.value)}
-                          className="mt-1.5 w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#131A26] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 disabled:opacity-60"
+                          className="mt-1.5 w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#131A26] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 dark:focus:border-sky-400 disabled:opacity-60"
                         />
                       </label>
                     </div>
 
-                    <div className="rounded-2xl bg-slate-50 dark:bg-[#0B1018] border border-amber-300 dark:border-amber-500/40 p-5 space-y-4">
+                    <div className="rounded-2xl bg-slate-50 dark:bg-[#0B1018] border border-blue-300/80 dark:border-sky-500/40 p-5 space-y-4">
                       <div className="flex items-center justify-between">
                         <span className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
                           <Crown className="w-4 h-4 text-amber-600 dark:text-amber-400" />
@@ -4382,7 +3902,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                           maxLength={160}
                           value={ultraSubtitleInput}
                           onChange={(e) => setUltraSubtitleInput(e.target.value)}
-                          className="mt-1.5 w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#131A26] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 disabled:opacity-60"
+                          className="mt-1.5 w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#131A26] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 dark:focus:border-sky-400 disabled:opacity-60"
                         />
                       </label>
                     </div>
@@ -4395,7 +3915,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                     <button
                       type="submit"
                       disabled={isSavingPricing || isReadOnlyAdmin}
-                      className="min-h-[44px] px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-sm font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                      className="min-h-[44px] px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-sm font-semibold flex items-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-60"
                     >
                       {isSavingPricing ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
@@ -4414,7 +3934,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
 
           {/* PAGE 4: MESSAGE RATE LIMITS & QUOTAS */}
           {activePage === 'quotas' && (
-            <div className="max-w-3xl rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-6 sm:p-7 shadow-xs dark:shadow-none space-y-6">
+            <div className="max-w-3xl cosmic-card rounded-2xl p-6 sm:p-7 space-y-6">
               <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-700/80 pb-4">
                 <div>
                   <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
@@ -4429,7 +3949,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                   type="button"
                   disabled={isReadOnlyAdmin}
                   onClick={() => setQuotaEnforced((v) => !v)}
-                  className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-50 ${
+                  className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
                     quotaEnforced
                       ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
                       : 'bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700'
@@ -4453,7 +3973,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                       disabled={isReadOnlyAdmin}
                       value={freeDailyLimitInput}
                       onChange={(e) => setFreeDailyLimitInput(e.target.value)}
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white dark:bg-[#131A26] border border-slate-300 dark:border-slate-700 font-mono tabular-nums text-base text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 disabled:opacity-60"
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white dark:bg-[#131A26] border border-slate-300 dark:border-slate-700 font-mono tabular-nums text-base text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 dark:focus:border-sky-400 disabled:opacity-60"
                     />
                     <div className="flex flex-wrap gap-1.5">
                       {[5, 10, 15, 25].map((preset) => (
@@ -4481,7 +4001,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                       disabled={isReadOnlyAdmin}
                       value={freeMonthlyLimitInput}
                       onChange={(e) => setFreeMonthlyLimitInput(e.target.value)}
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white dark:bg-[#131A26] border border-slate-300 dark:border-slate-700 font-mono tabular-nums text-base text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 disabled:opacity-60"
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white dark:bg-[#131A26] border border-slate-300 dark:border-slate-700 font-mono tabular-nums text-base text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 dark:focus:border-sky-400 disabled:opacity-60"
                     />
                     <div className="flex flex-wrap gap-1.5">
                       {[30, 50, 100, 150].map((preset) => (
@@ -4499,7 +4019,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                   </div>
 
                   <div className="rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-200 dark:border-slate-700 p-4 space-y-2.5">
-                    <span className="text-xs font-semibold text-amber-700 dark:text-amber-300">
+                    <span className="text-xs font-semibold text-blue-700 dark:text-sky-300">
                       Pro Plan Monthly Quota (₹399 / mo)
                     </span>
                     <input
@@ -4509,7 +4029,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                       disabled={isReadOnlyAdmin}
                       value={proMonthlyLimitInput}
                       onChange={(e) => setProMonthlyLimitInput(e.target.value)}
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white dark:bg-[#131A26] border border-slate-300 dark:border-slate-700 font-mono tabular-nums text-base text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 disabled:opacity-60"
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white dark:bg-[#131A26] border border-slate-300 dark:border-slate-700 font-mono tabular-nums text-base text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 dark:focus:border-sky-400 disabled:opacity-60"
                     />
                     <p className="text-[11px] text-slate-600 dark:text-slate-300">
                       Standard product spec: 100 AI messages per billing month.
@@ -4527,7 +4047,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                       disabled={isReadOnlyAdmin}
                       value={ultraMonthlyLimitInput}
                       onChange={(e) => setUltraMonthlyLimitInput(e.target.value)}
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white dark:bg-[#131A26] border border-slate-300 dark:border-slate-700 font-mono tabular-nums text-base text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 disabled:opacity-60"
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white dark:bg-[#131A26] border border-slate-300 dark:border-slate-700 font-mono tabular-nums text-base text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 dark:focus:border-sky-400 disabled:opacity-60"
                     />
                     <p className="text-[11px] text-slate-600 dark:text-slate-300">
                       Standard product spec: 250 AI messages per billing month.
@@ -4542,7 +4062,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                   <button
                     type="submit"
                     disabled={isSavingQuota || isReadOnlyAdmin}
-                    className="min-h-[44px] px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-sm font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                    className="min-h-[44px] px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-sm font-semibold flex items-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-60"
                   >
                     {isSavingQuota ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
@@ -4560,7 +4080,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
 
           {/* PAGE 5: PROMO CODES */}
           {activePage === 'promos' && (
-            <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 overflow-hidden shadow-xs dark:shadow-none">
+            <div className="cosmic-card rounded-2xl overflow-hidden">
               <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-700/80 space-y-4">
                 <div>
                   <h2 className="font-display text-base sm:text-lg font-semibold text-slate-900 dark:text-white">
@@ -4587,7 +4107,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                         )
                       }
                       placeholder="ZEESHAN20"
-                      className="mt-1.5 w-full min-h-[40px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 font-mono text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 disabled:opacity-60"
+                      className="mt-1.5 w-full min-h-[40px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 font-mono text-xs text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 dark:focus:border-sky-400 disabled:opacity-60"
                     />
                   </label>
 
@@ -4600,7 +4120,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                       disabled={isReadOnlyAdmin}
                       value={promoDiscountInput}
                       onChange={(e) => setPromoDiscountInput(e.target.value)}
-                      className="mt-1.5 w-full min-h-[40px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 font-mono text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 disabled:opacity-60"
+                      className="mt-1.5 w-full min-h-[40px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 font-mono text-xs text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 dark:focus:border-sky-400 disabled:opacity-60"
                     />
                   </label>
 
@@ -4612,7 +4132,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                       onChange={(e) =>
                         setPromoPlanScope(e.target.value as 'all' | 'pro' | 'ultra')
                       }
-                      className="mt-1.5 w-full min-h-[40px] px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 disabled:opacity-60"
+                      className="mt-1.5 w-full min-h-[40px] px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 dark:focus:border-sky-400 disabled:opacity-60"
                     >
                       <option value="all">All Paid Plans</option>
                       <option value="pro">Pro Only</option>
@@ -4627,7 +4147,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                       disabled={isReadOnlyAdmin}
                       value={promoValidUntil}
                       onChange={(e) => setPromoValidUntil(e.target.value)}
-                      className="mt-1.5 w-full min-h-[40px] px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 font-mono text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 disabled:opacity-60"
+                      className="mt-1.5 w-full min-h-[40px] px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 font-mono text-xs text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 dark:focus:border-sky-400 disabled:opacity-60"
                     />
                   </label>
 
@@ -4640,7 +4160,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                       value={promoMaxRedemptionsInput}
                       onChange={(e) => setPromoMaxRedemptionsInput(e.target.value)}
                       placeholder="Unlimited"
-                      className="mt-1.5 w-full min-h-[40px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 font-mono text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 disabled:opacity-60"
+                      className="mt-1.5 w-full min-h-[40px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 font-mono text-xs text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 dark:focus:border-sky-400 disabled:opacity-60"
                     />
                   </label>
 
@@ -4648,7 +4168,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                     <button
                       type="submit"
                       disabled={isSavingPromo || isReadOnlyAdmin}
-                      className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
                     >
                       <Tag className="w-3.5 h-3.5" />
                       <span>Create / Update Promo Code</span>
@@ -4677,14 +4197,14 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                     <tbody className="divide-y divide-slate-200 dark:divide-slate-700/80 text-xs">
                       {safePromos.map((p) => {
                         const promoCodeUpper = (p?.code || '').toUpperCase();
-                        const usedCount = safeRequests.filter(
-                          (r) =>
-                            (r?.promoCode || '').toUpperCase() === promoCodeUpper &&
-                            r?.status !== 'rejected'
+                        const usedCount = safeOrders.filter(
+                          (o) =>
+                            (o?.promoCode || '').toUpperCase() === promoCodeUpper &&
+                            o?.status === 'paid'
                         ).length;
                         return (
                           <tr key={p.code} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 align-middle">
-                            <td className="py-3 px-4 font-mono font-bold text-amber-700 dark:text-amber-300">
+                            <td className="py-3 px-4 font-mono font-bold text-blue-700 dark:text-sky-300">
                               {p.code}
                             </td>
                             <td className="py-3 px-4 font-mono tabular-nums font-semibold text-emerald-700 dark:text-emerald-400">
@@ -4693,7 +4213,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                             <td className="py-3 px-4 uppercase text-[11px] text-slate-700 dark:text-slate-200">
                               {p.applicablePlans}
                             </td>
-                            <td className="py-3 px-4 font-mono text-[11px] text-slate-700 dark:text-slate-200">
+                            <td className="py-3 px-4 font-mono tabular-nums text-[11px] text-slate-700 dark:text-slate-200">
                               {usedCount}
                               {p.maxRedemptions ? ` / ${p.maxRedemptions}` : ' / ∞'}
                             </td>
@@ -4706,7 +4226,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                                   type="button"
                                   disabled={isReadOnlyAdmin || !canManageFinance || busyRowId === p.code}
                                   onClick={() => void handleTogglePromoActive(p)}
-                                  className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer disabled:opacity-50 ${
+                                  className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap cursor-pointer disabled:opacity-50 ${
                                     p.active
                                       ? 'bg-emerald-600 text-white'
                                       : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
@@ -4820,145 +4340,9 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
             />
           )}
 
-          {/* PAGE 11: 58-APP HUB CONTROL */}
-          {activePage === 'apps' && (
-            <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 overflow-hidden shadow-xs dark:shadow-none">
-              <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-700/80 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="font-display text-base sm:text-lg font-semibold text-slate-900 dark:text-white">
-                        58-App Hub Global Master Switch ({analytics.enabledAppsCount}/
-                        {UNIVERSAL_APP_REGISTRY.length} ON)
-                      </h2>
-                      <span className="text-[11px] font-mono px-2 py-0.5 rounded-lg bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25">
-                        Bridge-Configured — Device Verification Needed
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-                      3-Layer API-Free OS Architecture (Android Accessibility + Deep Links/Intents + Clipboard). Live search, tap &amp; scroll require the installed Android APK with Accessibility enabled; web browsers open fallback deep links cleanly.
-                    </p>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      disabled={isSavingApps || isReadOnlyAdmin}
-                      onClick={() => void handleBatchMasterApps(true)}
-                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
-                    >
-                      Enable Shown
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isSavingApps || isReadOnlyAdmin}
-                      onClick={() => void handleBatchMasterApps(false)}
-                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
-                    >
-                      Disable Shown
-                    </button>
-                  </div>
-                </div>
-
-                <div className="relative">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={appSearch}
-                    onChange={(e) => setAppSearch(e.target.value)}
-                    placeholder="Filter 58 apps (Zomato, Blinkit, Uber, PhonePe, Lovable…)"
-                    className="w-full min-h-[40px] pl-9 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                  <button
-                    type="button"
-                    onClick={() => setAppCategoryFilter('All')}
-                    className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                      appCategoryFilter === 'All'
-                        ? 'bg-amber-500 text-white dark:bg-amber-400 dark:text-slate-950'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    All ({UNIVERSAL_APP_REGISTRY.length})
-                  </button>
-                  {APP_CATEGORIES.map((cat) => (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => setAppCategoryFilter(cat)}
-                      className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                        appCategoryFilter === cat
-                          ? 'bg-amber-500 text-white dark:bg-amber-400 dark:text-slate-950'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      {cat}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="divide-y divide-slate-200 dark:divide-slate-700/80">
-                {filteredApps.map((entry) => {
-                  const enabled = safeMasterApps[entry.name] !== false;
-                  return (
-                    <div
-                      key={entry.name}
-                      className="px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                            {entry.name}
-                          </p>
-                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                            Deep-Link
-                          </span>
-                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-500/12 text-sky-700 dark:text-sky-300">
-                            Accessibility
-                          </span>
-                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
-                            Clipboard
-                          </span>
-                        </div>
-                        <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300 truncate">
-                          {entry.category} ·{' '}
-                          <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400">
-                            {entry.nativeScheme}
-                          </span>{' '}
-                          · <span className="font-mono text-[11px]">{entry.packageName}</span> · Zero API Keys
-                        </p>
-                      </div>
-
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={enabled}
-                        disabled={isReadOnlyAdmin}
-                        aria-label={`Global toggle for ${entry.name}`}
-                        onClick={() => void handleToggleSingleMasterApp(entry.name)}
-                        className={`w-11 h-6 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 disabled:opacity-50 ${
-                          enabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
-                        }`}
-                      >
-                        <span
-                          className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
-                            enabled ? 'translate-x-5' : 'translate-x-0'
-                          }`}
-                        />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* PAGE 12: USERS MANAGEMENT */}
+          {/* PAGE 11: USERS MANAGEMENT */}
           {activePage === 'users' && (
-            <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 overflow-hidden shadow-xs dark:shadow-none">
+            <div className="cosmic-card rounded-2xl overflow-hidden">
               <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-700/80 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
@@ -4973,9 +4357,9 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                     <button
                       type="button"
                       onClick={() => void handleExportCsv('users')}
-                      className="min-h-[40px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5 cursor-pointer shrink-0"
+                      className="min-h-[40px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0"
                     >
-                      <Download className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                      <Download className="w-3.5 h-3.5 text-blue-600 dark:text-sky-400" />
                       <span>Export CSV</span>
                     </button>
                     <div className="relative flex-1 sm:w-60">
@@ -4985,7 +4369,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                         value={userSearch}
                         onChange={(e) => setUserSearch(e.target.value)}
                         placeholder="Search email, phone, name…"
-                        className="w-full min-h-[40px] pl-9 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+                        className="w-full min-h-[40px] pl-9 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 dark:focus:border-sky-400"
                       />
                     </div>
                   </div>
@@ -5005,9 +4389,9 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                       key={tab.id}
                       type="button"
                       onClick={() => setUserPlanFilter(tab.id)}
-                      className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                      className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
                         userPlanFilter === tab.id
-                          ? 'bg-amber-500 text-white dark:bg-amber-400 dark:text-slate-950'
+                          ? 'bg-blue-600 text-white dark:bg-sky-500 dark:text-slate-950'
                           : 'text-slate-700 dark:text-slate-300'
                       }`}
                     >
@@ -5029,14 +4413,14 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                         <th className="py-3 px-4">User Email / Phone</th>
                         <th className="py-3 px-4">Plan &amp; Expiry</th>
                         <th className="py-3 px-4">Daily / Monthly Usage</th>
-                        <th className="py-3 px-4">Latest UTR</th>
+                        <th className="py-3 px-4">Latest Razorpay Order</th>
                         <th className="py-3 px-4">Status</th>
                         <th className="py-3 px-4 text-right">Plan, Renewal &amp; History</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200 dark:divide-slate-700/80 text-xs">
                       {filteredUsers.map((u) => {
-                        const latestReq = latestRequestByUser.get(u.uid);
+                        const latestOrder = latestOrderByUser.get(u.uid);
                         const isBusy = busyRowId === u.uid;
                         const todayKey = getTodayIstDateKey();
                         const monthKey = getCurrentIstMonthKey();
@@ -5115,7 +4499,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                             </td>
 
                             <td className="py-3.5 px-4 whitespace-nowrap font-mono text-[11px] text-slate-700 dark:text-slate-200">
-                              {latestReq ? `${latestReq.utrNumber} (${latestReq.status})` : '—'}
+                              {latestOrder ? `${latestOrder.orderId} (${latestOrder.status})` : '—'}
                             </td>
 
                             <td className="py-3.5 px-4 whitespace-nowrap">
@@ -5142,9 +4526,9 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                                     onClick={() =>
                                       setPendingPlanAction({ user: u, nextPlan: tier, mode: 'change' })
                                     }
-                                    className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold uppercase cursor-pointer disabled:cursor-default disabled:opacity-60 ${
+                                    className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold uppercase whitespace-nowrap cursor-pointer disabled:cursor-default disabled:opacity-60 ${
                                       u.activePlan === tier
-                                        ? 'bg-amber-500 text-white dark:bg-amber-400 dark:text-slate-950'
+                                        ? 'bg-blue-600 text-white dark:bg-sky-500 dark:text-slate-950'
                                         : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-600'
                                     }`}
                                   >
@@ -5242,7 +4626,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
             <ScamShieldAdminPage
               reports={filteredScamReports}
               metrics={scamMetrics}
-              payments={safeRequests}
+              payments={safeOrders}
               healthReport={healthReport}
               filter={scamFilter}
               setFilter={setScamFilter}
@@ -5266,7 +4650,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
 
           {/* PAGE 17: ADMIN AUDIT LOGS */}
           {activePage === 'audit' && (
-            <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 overflow-hidden shadow-xs dark:shadow-none">
+            <div className="cosmic-card rounded-2xl overflow-hidden">
               <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-700/80 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
@@ -5274,7 +4658,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                       Super Admin Audit Logs ({filteredAuditLogs.length})
                     </h2>
                     <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-                      Immutable chronological ledger across pricing, quota, UTR, wallet, Gemini key, role, session, and export actions.
+                      Immutable chronological ledger across pricing, quota, Razorpay, wallet, Gemini key, role, session, and export actions.
                     </p>
                   </div>
 
@@ -5285,7 +4669,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                       value={auditSearch}
                       onChange={(e) => setAuditSearch(e.target.value)}
                       placeholder="Search action or details…"
-                      className="w-full min-h-[40px] pl-9 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+                      className="w-full min-h-[40px] pl-9 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 dark:focus:border-sky-400"
                     />
                   </div>
                 </div>
@@ -5307,7 +4691,6 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                       'popup',
                       'security',
                       'export',
-                      'apps',
                       'broadcast',
                       'promo',
                       'health',
@@ -5317,9 +4700,9 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                       key={cat}
                       type="button"
                       onClick={() => setAuditCategoryFilter(cat)}
-                      className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold capitalize cursor-pointer ${
+                      className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold capitalize whitespace-nowrap shrink-0 cursor-pointer ${
                         auditCategoryFilter === cat
-                          ? 'bg-amber-500 text-white dark:bg-amber-400 dark:text-slate-950'
+                          ? 'bg-blue-600 text-white dark:bg-sky-500 dark:text-slate-950'
                           : 'text-slate-700 dark:text-slate-300'
                       }`}
                     >
@@ -5350,7 +4733,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                           <td className="py-3 px-4 whitespace-nowrap font-mono tabular-nums text-[11px] text-slate-600 dark:text-slate-300">
                             {formatDateTime(log.createdAt)}
                           </td>
-                          <td className="py-3 px-4 whitespace-nowrap uppercase font-mono text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                          <td className="py-3 px-4 whitespace-nowrap uppercase font-mono text-[11px] font-semibold text-blue-700 dark:text-sky-300">
                             {log.category}
                           </td>
                           <td className="py-3 px-4 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
@@ -5373,7 +4756,30 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
             </div>
           )}
 
-          {/* PAGE 18: LIVE SYSTEM HEALTH & DIAGNOSTICS */}
+          {/* PAGE 18: FIREBASE FREE TIER (SPARK) LEDGER & ACCOUNTING */}
+          {activePage === 'firebase_usage' && (
+            <FirebaseFreeTierPage
+              clientUsage={clientFirebaseUsage}
+              serverUsage={serverFirebaseUsage}
+              loadingServer={isLoadingFirebaseUsage}
+              serverError={firebaseUsageError}
+              users={safeUsers}
+              sessions={safeSessions}
+              orders={safeOrders}
+              webhooks={razorpayWebhooks}
+              auditLogs={safeAuditLogs}
+              promos={safePromos}
+              scamReports={safeScamReports}
+              walletTxs={safeWalletTxs}
+              adminRoles={safeAdminRoles}
+              todayIstKey={getTodayIstDateKey()}
+              isReadOnly={isReadOnlyAdmin}
+              onRefresh={fetchFirebaseUsage}
+              onResetCounters={handleResetFirebaseUsage}
+            />
+          )}
+
+          {/* PAGE 19: LIVE SYSTEM HEALTH & DIAGNOSTICS */}
           {activePage === 'health' && (
             <SystemHealthPage
               report={healthReport}
@@ -5432,7 +4838,7 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                   setPendingPlanAction(null);
                   void handleUserPlanChange(act.user, act.nextPlan, act.mode);
                 }}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-xs font-semibold cursor-pointer"
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-semibold whitespace-nowrap cursor-pointer"
               >
                 Confirm &amp; Apply
               </button>
@@ -5496,41 +4902,6 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
               >
                 {suspendTarget.isSuspended ? 'Restore Access' : 'Confirm Suspend'}
               </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Payment Proof Screenshot Lightbox */}
-      {lightboxImage && (
-        <div
-          onClick={() => setLightboxImage(null)}
-          className="fixed inset-0 z-50 bg-slate-950/80 flex items-center justify-center p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700 overflow-hidden shadow-2xl"
-          >
-            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3">
-              <p className="text-xs font-mono text-slate-800 dark:text-slate-100 truncate">
-                {lightboxImage.caption}
-              </p>
-              <button
-                type="button"
-                onClick={() => setLightboxImage(null)}
-                aria-label="Close screenshot preview"
-                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-4 bg-slate-100 dark:bg-[#090D14] flex items-center justify-center max-h-[75dvh]">
-              <img
-                src={lightboxImage.url}
-                referrerPolicy="no-referrer"
-                alt="User payment screenshot proof"
-                className="max-h-[68dvh] w-auto object-contain rounded-lg"
-              />
             </div>
           </div>
         </div>
@@ -5681,10 +5052,11 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                           {ev.note && (
                             <p className="mt-0.5 text-slate-600 dark:text-slate-300">{ev.note}</p>
                           )}
-                          {(ev.utrNumber || ev.actorEmail) && (
+                          {(ev.orderId || ev.paymentId || ev.actorEmail) && (
                             <p className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                              {ev.utrNumber ? `UTR: ${ev.utrNumber}` : ''}
-                              {ev.utrNumber && ev.actorEmail ? ' · ' : ''}
+                              {ev.orderId ? `Order: ${ev.orderId}` : ''}
+                              {ev.paymentId ? ` · Pay: ${ev.paymentId}` : ''}
+                              {(ev.orderId || ev.paymentId) && ev.actorEmail ? ' · ' : ''}
                               {ev.actorEmail ? `By: ${ev.actorEmail}` : ''}
                             </p>
                           )}
@@ -5701,24 +5073,24 @@ export const AdminCommandCenter: React.FC<AdminCommandCenterProps> = ({
                 )}
               </div>
 
-              {safeRequests.filter((r) => r?.uid === historyTargetUser.uid).length > 0 && (
+              {safeOrders.filter((r) => r?.uid === historyTargetUser.uid).length > 0 && (
                 <div className="pt-3 border-t border-slate-200 dark:border-slate-700/80 space-y-2">
                   <h4 className="text-xs font-semibold text-slate-900 dark:text-white">
-                    Submitted UTR Requests
+                    Razorpay Orders
                   </h4>
-                  {safeRequests
+                  {safeOrders
                     .filter((r) => r?.uid === historyTargetUser.uid)
-                    .map((req) => (
+                    .map((ord) => (
                       <div
-                        key={req.id}
+                        key={ord.orderId}
                         className="rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-200 dark:border-slate-700 p-3 flex items-center justify-between gap-3 text-xs"
                       >
                         <div>
-                          <span className="font-semibold uppercase">{req.requestedPlan || 'pro'}</span> · ₹{Number(req.amountInr || 0)} ·{' '}
-                          <span className="font-mono">{req.utrNumber || '—'}</span>
+                          <span className="font-semibold uppercase">{ord.requestedPlan || 'pro'}</span> · ₹{Number(ord.finalAmountInr || 0)} ·{' '}
+                          <span className="font-mono">{ord.orderId}</span>
                         </div>
                         <span className="uppercase font-semibold text-[11px] text-amber-700 dark:text-amber-300">
-                          {req.status || 'pending'}
+                          {ord.status}
                         </span>
                       </div>
                     ))}

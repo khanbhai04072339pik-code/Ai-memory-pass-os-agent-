@@ -375,6 +375,159 @@ async function signInWithNativeAndroidGoogle(
   };
 }
 
+let activeWebPopupSignInPromise: Promise<UnifiedGoogleSignInResult> | null = null;
+let activeRawPopupPromise: Promise<UserCredential> | null = null;
+
+function isFirebasePendingPromiseAssertion(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return msg.toLowerCase().includes('pending promise was never set');
+}
+
+function normalizePopupAuthError(err: unknown): unknown {
+  if (isFirebasePendingPromiseAssertion(err)) {
+    return Object.assign(
+      new Error('Google Sign-In popup was interrupted before completing. Please try again.'),
+      { code: 'auth/popup-interrupted' }
+    );
+  }
+  return err;
+}
+
+export async function performWebViewPopupGoogleSignInFallback(): Promise<UnifiedGoogleSignInResult> {
+  if (activeWebPopupSignInPromise) {
+    return activeWebPopupSignInPromise;
+  }
+
+  const runPopup = async (): Promise<UnifiedGoogleSignInResult> => {
+    // Wait for any background Firebase PopupOperation from a previously timed-out/closed
+    // attempt to settle before opening a new popup, avoiding PopupOperation.currentPopupAction.cancel()
+    // racing against onAuthEvent ("Pending promise was never set").
+    if (activeRawPopupPromise) {
+      const stalePromise = activeRawPopupPromise;
+      const outcome = await Promise.race<
+        | { status: 'resolved'; credential: UserCredential }
+        | { status: 'rejected' }
+        | { status: 'still_pending' }
+      >([
+        stalePromise.then(
+          (credential) => ({ status: 'resolved' as const, credential }),
+          () => ({ status: 'rejected' as const })
+        ),
+        new Promise<{ status: 'still_pending' }>((resolve) =>
+          window.setTimeout(() => resolve({ status: 'still_pending' }), 9500)
+        ),
+      ]);
+
+      if (outcome.status === 'resolved') {
+        return { outcome: 'signed_in', credential: outcome.credential, via: 'web_popup' };
+      }
+      if (outcome.status === 'still_pending') {
+        throw Object.assign(
+          new Error('A previous Google Sign-In popup is still finishing. Wait a few seconds and try again.'),
+          { code: 'auth/cancelled-popup-request' }
+        );
+      }
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 60));
+    }
+
+    const popupCleanupTasks: Array<() => void> = [];
+    const nativeApkEnv = isCapacitorNativeApk();
+    const uidBeforePopup = auth.currentUser?.uid ?? null;
+
+    try {
+      const popupPromise = signInWithPopup(auth, googleProvider);
+      activeRawPopupPromise = popupPromise;
+      void popupPromise.then(
+        () => {
+          if (activeRawPopupPromise === popupPromise) {
+            activeRawPopupPromise = null;
+          }
+        },
+        () => {
+          if (activeRawPopupPromise === popupPromise) {
+            activeRawPopupPromise = null;
+          }
+        }
+      );
+
+      const guardedPopupPromise = new Promise<UserCredential>((resolve, reject) => {
+        let settled = false;
+        let closeGraceTimer: number | null = null;
+        let timeoutTimer: number | null = null;
+
+        const cleanup = () => {
+          if (closeGraceTimer !== null) window.clearTimeout(closeGraceTimer);
+          if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
+          if (nativeApkEnv) {
+            window.removeEventListener('amp-oauth-popup-closed', onPopupClosed);
+          }
+        };
+        popupCleanupTasks.push(cleanup);
+
+        const onPopupClosed = () => {
+          if (settled) return;
+          if (closeGraceTimer !== null) window.clearTimeout(closeGraceTimer);
+          closeGraceTimer = window.setTimeout(() => {
+            if (settled) return;
+            if (auth.currentUser && auth.currentUser.uid !== uidBeforePopup) return;
+            settled = true;
+            cleanup();
+            reject(
+              Object.assign(new Error('Google Sign-In popup was closed before completing.'), {
+                code: 'auth/popup-closed-by-user',
+              })
+            );
+          }, 1500);
+        };
+
+        if (nativeApkEnv) {
+          window.addEventListener('amp-oauth-popup-closed', onPopupClosed);
+        }
+
+        timeoutTimer = window.setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(
+            Object.assign(
+              new Error('Google Sign-In timed out waiting for a response. Please try again.'),
+              { code: 'auth/network-request-failed' }
+            )
+          );
+        }, 120_000);
+
+        popupPromise.then(
+          (cred) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(cred);
+          },
+          (popupErr) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(normalizePopupAuthError(popupErr));
+          }
+        );
+      });
+
+      const credential = await guardedPopupPromise;
+      return { outcome: 'signed_in', credential, via: 'web_popup' };
+    } finally {
+      popupCleanupTasks.forEach((fn) => fn());
+    }
+  };
+
+  const tracked = runPopup().finally(() => {
+    if (activeWebPopupSignInPromise === tracked) {
+      activeWebPopupSignInPromise = null;
+    }
+  });
+  activeWebPopupSignInPromise = tracked;
+  return tracked;
+}
+
 /**
  * Unified Google Sign-In flow:
  * - On Capacitor Android APK: opens the native Android Google Account Picker
@@ -413,9 +566,9 @@ export async function performGoogleSignIn(): Promise<UnifiedGoogleSignInResult> 
 
       throw Object.assign(
         new Error(
-          `Native Google account picker unavailable (${nativeRes.error}) and Chrome fallback failed (${chromeRes.error || 'unreachable'}). Add this APK's SHA-1 fingerprint to Firebase Console (practical-starlight-s7cdj) or ensure your backend URL is reachable.`
+          `Native Google account picker unavailable (${nativeRes.error}) and Chrome fallback failed (${chromeRes.error || 'unreachable'}). Ensure this APK's SHA-1 fingerprint is registered in Firebase Console (practical-starlight-s7cdj), or tap In-App Google Fallback / Email Login below.`
         ),
-        { code: nativeRes.code || 'native/credential-unavailable' }
+        { code: 'bridge/apk-bridge-unavailable' }
       );
     }
 
@@ -424,69 +577,5 @@ export async function performGoogleSignIn(): Promise<UnifiedGoogleSignInResult> 
     });
   }
 
-  // Non-Android / Web browser path: safe Firebase popup sign-in
-  const popupCleanupTasks: Array<() => void> = [];
-  try {
-    const popupPromise = signInWithPopup(auth, googleProvider);
-    const guardedPopupPromise = new Promise<UserCredential>((resolve, reject) => {
-      let settled = false;
-      let closeGraceTimer: number | null = null;
-      let timeoutTimer: number | null = null;
-
-      const cleanup = () => {
-        if (closeGraceTimer !== null) window.clearTimeout(closeGraceTimer);
-        if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
-        window.removeEventListener('amp-oauth-popup-closed', onPopupClosed);
-      };
-      popupCleanupTasks.push(cleanup);
-
-      const onPopupClosed = () => {
-        if (settled) return;
-        if (closeGraceTimer !== null) window.clearTimeout(closeGraceTimer);
-        closeGraceTimer = window.setTimeout(() => {
-          if (settled || auth.currentUser) return;
-          settled = true;
-          cleanup();
-          reject(
-            Object.assign(new Error('Google Sign-In popup was closed before completing.'), {
-              code: 'auth/popup-closed-by-user',
-            })
-          );
-        }, 900);
-      };
-
-      window.addEventListener('amp-oauth-popup-closed', onPopupClosed);
-      timeoutTimer = window.setTimeout(() => {
-        if (settled || auth.currentUser) return;
-        settled = true;
-        cleanup();
-        reject(
-          Object.assign(
-            new Error('Google Sign-In timed out waiting for a response. Please try again.'),
-            { code: 'auth/network-request-failed' }
-          )
-        );
-      }, 90_000);
-
-      popupPromise.then(
-        (cred) => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          resolve(cred);
-        },
-        (popupErr) => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          reject(popupErr);
-        }
-      );
-    });
-
-    const credential = await guardedPopupPromise;
-    return { outcome: 'signed_in', credential, via: 'web_popup' };
-  } finally {
-    popupCleanupTasks.forEach((fn) => fn());
-  }
+  return performWebViewPopupGoogleSignInFallback();
 }

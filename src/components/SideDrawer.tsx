@@ -7,15 +7,13 @@ import {
   ChevronUp,
   Code2,
   Crown,
-  Film,
+  History,
   LogOut,
   Moon,
   Pencil,
-  PhoneIncoming,
   RefreshCw,
   Search,
   SlidersHorizontal,
-  Smartphone,
   SquarePen,
   Sun,
   Trash2,
@@ -40,9 +38,6 @@ interface SideDrawerProps {
   chats: ChatSession[];
   activeChatId: string | null;
   theme: ThemeMode;
-  undismissedScamCount?: number;
-  activeAppCount?: number;
-  totalAppCount?: number;
   featureKillSwitch?: FeatureKillSwitchConfig;
   walletCreditsRemaining?: number;
   quotaRemainingLabel?: string;
@@ -107,9 +102,6 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
   chats,
   activeChatId,
   theme,
-  undismissedScamCount = 0,
-  activeAppCount = 58,
-  totalAppCount = 58,
   featureKillSwitch,
   walletCreditsRemaining = 0,
   quotaRemainingLabel,
@@ -327,7 +319,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
           <div className="px-3 py-4 text-xs text-[#6e6e80] dark:text-[#8e8ea0] leading-relaxed">
             {searchQuery
               ? 'No matching chats.'
-              : 'Start chatting — every conversation, note, hisab, code, and photo automatically saves to your encrypted Firebase cloud.'}
+              : 'Start chatting — every conversation, note, Auto-Hisab entry, and code snippet automatically saves to your Firebase cloud.'}
           </div>
         ) : (
           groupedChats.map((group) => (
@@ -463,97 +455,62 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
               <div className="space-y-0.5">
                 <button
                   type="button"
-                  disabled={featureKillSwitch?.appAutomation58 === false}
-                  onClick={() => handleOpenModule('app-control')}
-                  className="w-full min-h-[40px] px-2.5 py-1.5 rounded-xl text-[13px] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center justify-between gap-2 cursor-pointer disabled:opacity-45"
+                  disabled={featureKillSwitch?.autoHisab === false}
+                  onClick={() => handleOpenModule('hisab-notes')}
+                  className="w-full min-h-[44px] px-2.5 py-2 rounded-xl text-[13px] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center gap-2.5 cursor-pointer disabled:opacity-45"
                 >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Smartphone className="w-4 h-4 text-[#6e6e80] dark:text-[#b4b4b4] shrink-0" />
-                    <span className="truncate">58-App Automation Hub</span>
-                  </span>
-                  <span className="font-mono text-[11px] text-[#6e6e80] dark:text-[#9b9b9b] shrink-0">
-                    {featureKillSwitch?.appAutomation58 === false
-                      ? 'Paused'
-                      : `${activeAppCount}/${totalAppCount}`}
-                  </span>
+                  <WalletCards className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <span className="truncate">Auto-Hisab &amp; Notes</span>
                 </button>
 
                 <button
                   type="button"
                   disabled={featureKillSwitch?.codeVault === false}
                   onClick={() => handleOpenModule('code-vault')}
-                  className="w-full min-h-[40px] px-2.5 py-1.5 rounded-xl text-[13px] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center gap-2.5 cursor-pointer disabled:opacity-45"
+                  className="w-full min-h-[44px] px-2.5 py-2 rounded-xl text-[13px] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center gap-2.5 cursor-pointer disabled:opacity-45"
                 >
-                  <Code2 className="w-4 h-4 text-[#6e6e80] dark:text-[#b4b4b4] shrink-0" />
+                  <Code2 className="w-4 h-4 text-blue-500 dark:text-cyan-400 shrink-0" />
                   <span className="truncate">Code Vault</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={featureKillSwitch?.mediaVault === false}
-                  onClick={() => handleOpenModule('media-vault')}
-                  className="w-full min-h-[40px] px-2.5 py-1.5 rounded-xl text-[13px] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center gap-2.5 cursor-pointer disabled:opacity-45"
-                >
-                  <Film className="w-4 h-4 text-[#6e6e80] dark:text-[#b4b4b4] shrink-0" />
-                  <span className="truncate">Media Vault</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={featureKillSwitch?.autoHisab === false}
-                  onClick={() => handleOpenModule('hisab-notes')}
-                  className="w-full min-h-[40px] px-2.5 py-1.5 rounded-xl text-[13px] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center gap-2.5 cursor-pointer disabled:opacity-45"
-                >
-                  <WalletCards className="w-4 h-4 text-[#6e6e80] dark:text-[#b4b4b4] shrink-0" />
-                  <span className="truncate">Auto-Hisab &amp; Notes</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={featureKillSwitch?.callSecretary === false}
-                  onClick={() => handleOpenModule('call-shield')}
-                  className="w-full min-h-[40px] px-2.5 py-1.5 rounded-xl text-[13px] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center justify-between gap-2 cursor-pointer disabled:opacity-45"
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <PhoneIncoming className="w-4 h-4 text-[#6e6e80] dark:text-[#b4b4b4] shrink-0" />
-                    <span className="truncate">Call Screening Logs</span>
-                  </span>
-                  {undismissedScamCount > 0 && (
-                    <span className="font-mono text-[11px] font-semibold text-rose-500 shrink-0">
-                      {undismissedScamCount}
-                    </span>
-                  )}
                 </button>
 
                 <button
                   type="button"
                   disabled={featureKillSwitch?.voiceAlarms === false}
                   onClick={() => handleOpenModule('alarms')}
-                  className="w-full min-h-[40px] px-2.5 py-1.5 rounded-xl text-[13px] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center gap-2.5 cursor-pointer disabled:opacity-45"
+                  className="w-full min-h-[44px] px-2.5 py-2 rounded-xl text-[13px] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center gap-2.5 cursor-pointer disabled:opacity-45"
                 >
-                  <AlarmClock className="w-4 h-4 text-[#6e6e80] dark:text-[#b4b4b4] shrink-0" />
+                  <AlarmClock className="w-4 h-4 text-amber-500 shrink-0" />
                   <span className="truncate">Voice Alarms</span>
                 </button>
 
                 <button
                   type="button"
+                  onClick={() => handleOpenModule('activity-history')}
+                  className="w-full min-h-[44px] px-2.5 py-2 rounded-xl text-[13px] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center gap-2.5 cursor-pointer"
+                >
+                  <History className="w-4 h-4 text-cyan-500 shrink-0" />
+                  <span className="truncate">Activity &amp; Expense History</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => handleOpenModule('agent-settings')}
-                  className="w-full min-h-[40px] px-2.5 py-1.5 rounded-xl text-[13px] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center gap-2.5 cursor-pointer"
+                  className="w-full min-h-[44px] px-2.5 py-2 rounded-xl text-[13px] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center gap-2.5 cursor-pointer"
                 >
                   <SlidersHorizontal className="w-4 h-4 text-[#6e6e80] dark:text-[#b4b4b4] shrink-0" />
-                  <span className="truncate">Settings</span>
+                  <span className="truncate">Voice &amp; Settings</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => handleOpenModule('upgrade')}
-                  className="w-full min-h-[40px] px-2.5 py-1.5 rounded-xl text-[13px] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center justify-between gap-2 cursor-pointer"
+                  className="w-full min-h-[44px] px-2.5 py-2 rounded-xl text-[13px] text-[#0d0d0d] dark:text-[#ececec] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center justify-between gap-2 cursor-pointer"
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
                     <Crown className="w-4 h-4 text-amber-500 shrink-0" />
                     <span className="truncate">Subscription &amp; Quota</span>
                   </span>
-                  <span className="text-[11px] font-mono text-[#6e6e80] dark:text-[#9b9b9b] shrink-0">
+                  <span className="text-[11px] font-mono tabular-nums text-[#6e6e80] dark:text-[#9b9b9b] shrink-0">
                     {quotaRemainingLabel ? `${planSpec.name} · ${quotaRemainingLabel}` : planSpec.name}
                   </span>
                 </button>

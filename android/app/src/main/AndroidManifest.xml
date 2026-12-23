@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
@@ -71,25 +72,112 @@
         <package android:name="com.google.android.calendar" />
         <package android:name="com.openai.chatgpt" />
         <package android:name="com.google.android.apps.bard" />
+        <!-- Creative Photo & Video Studio Apps (Phase 4 Cross-App Media Studio) -->
+        <package android:name="com.lemon.lvoverseas" />
+        <package android:name="com.frontrow.vlog" />
+        <package android:name="com.canva.editor" />
+        <package android:name="com.camerasideas.instashot" />
+        <package android:name="com.adobe.lrmobile" />
+        <package android:name="com.google.android.apps.photos" />
+        <package android:name="com.picsart.studio" />
+        <package android:name="com.niksoftware.snapseed" />
+        <!-- Android Browsers for automatic web fallback when an app is not installed -->
+        <package android:name="com.chrome.beta" />
+        <package android:name="com.chrome.dev" />
+        <package android:name="com.sec.android.app.sbrowser" />
+        <package android:name="com.vivo.browser" />
+        <package android:name="com.heytap.browser" />
+        <package android:name="com.mi.globalbrowser" />
+        <package android:name="org.mozilla.firefox" />
+        <package android:name="com.opera.browser" />
+        <package android:name="com.microsoft.emmx" />
+        <!-- Launcher & Browser Intents -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
             <data android:scheme="https" />
         </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
-            <data android:scheme="upi" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="http" />
+        </intent>
+        <!-- Payment & UPI Schemes -->
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="upi" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="tez" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="phonepe" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="paytmmp" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="credpay" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="cred" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="bhim" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="intent" /></intent>
+        <!-- Creative App URI Schemes -->
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="capcut" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="vn" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="canva" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="inshot" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="lightroom" /></intent>
+        <!-- All 58-App URI Schemes -->
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="zomato" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="swiggy" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="dominos" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="mcdelivery" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="eatsure" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="behrouz" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="faasos" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="magicpin" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="blinkit" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="zepto" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="bigbasket" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="com.amazon.mobile.shopping" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="flipkart" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="jiomart" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="porter" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="olacabs" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="uber" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="rapido" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="nammayatri" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="irctc" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="mmt" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="goibibo" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="agoda" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="booking" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="redbus" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="ixigo" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="myntra" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="ajio" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="meesho" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="nykaa" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="tatacliq" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="firstcry" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="vnd.youtube" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="instagram" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="whatsapp" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="tg" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="spotify" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="nflx" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="primevideo" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="hotstar" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="truecaller" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="fb" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="twitter" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="googlechrome" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="mailto" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="geo" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="content" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="chatgpt" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="googleapp" /></intent>
+        <intent>
+            <action android:name="android.intent.action.GET_CONTENT" />
+            <data android:mimeType="image/*" />
         </intent>
         <intent>
-            <action android:name="android.intent.action.VIEW" />
-            <data android:scheme="whatsapp" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.VIEW" />
-            <data android:scheme="zomato" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.VIEW" />
-            <data android:scheme="olacabs" />
+            <action android:name="android.intent.action.GET_CONTENT" />
+            <data android:mimeType="video/*" />
         </intent>
         <intent>
             <action android:name="android.intent.action.SEND" />

@@ -15,6 +15,7 @@ import type {
   SubscriptionStatus,
   SubscriptionUsageSnapshot,
 } from '../src/types.ts';
+import { trackServerFirebaseRestOp } from './firebaseUsageService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -49,6 +50,9 @@ export interface PersistedUserUsageRecord {
   billingCycleStart: number | null;
   billingCycleEnd: number | null;
   lastSubscriptionPlan?: PlanTier;
+  verifiedSource?: 'razorpay_server' | 'admin_panel';
+  verifiedOrderId?: string;
+  verifiedPaymentId?: string;
   dailyUsageDate: string;
   dailyMessagesUsed: number;
   monthlyUsageKey: string;
@@ -74,6 +78,7 @@ export interface FirestoreUserSubscriptionDoc {
   walletMessagesConsumed: number;
   isSuspended: boolean;
   suspendedReason?: string;
+  updatedAt?: number;
 }
 
 export interface EffectiveUserSubscription {
@@ -258,30 +263,58 @@ export function resolveEffectiveSubscription(params: {
   const fsDoc = params.firestoreDoc ?? null;
   const cached = params.storedRecord ?? null;
 
-  let activePlan: PlanTier =
-    fsDoc?.activePlan ?? cached?.activePlan ?? 'free';
-  let subscriptionStatus: SubscriptionStatus =
-    fsDoc?.subscriptionStatus ??
-    cached?.subscriptionStatus ??
-    (activePlan === 'free' ? 'free' : 'active');
-  let subscriptionStartedAt =
-    typeof fsDoc?.subscriptionStartedAt === 'number' && fsDoc.subscriptionStartedAt > 0
+  // On Starter Tier Firebase, client Firestore docs stay 'free' until an Admin syncs them.
+  // Preserve an active server-verified Razorpay subscription unless Firestore was explicitly updated later (e.g. Admin downgrade).
+  const hasActiveVerifiedRazorpay =
+    Boolean(cached) &&
+    cached!.verifiedSource === 'razorpay_server' &&
+    cached!.activePlan !== 'free' &&
+    cached!.subscriptionStatus === 'active' &&
+    (!cached!.subscriptionExpiresAt || cached!.subscriptionExpiresAt > nowMs);
+
+  const fsExplicitlyOverrodeAfterVerification =
+    Boolean(fsDoc) &&
+    typeof fsDoc?.updatedAt === 'number' &&
+    typeof cached?.updatedAt === 'number' &&
+    fsDoc.updatedAt > cached.updatedAt + 3000 &&
+    (fsDoc.activePlan === 'free' || fsDoc.subscriptionStatus === 'cancelled');
+
+  const preferCachedRazorpay =
+    hasActiveVerifiedRazorpay &&
+    !fsExplicitlyOverrodeAfterVerification &&
+    (!fsDoc || fsDoc.activePlan === 'free');
+
+  let activePlan: PlanTier = preferCachedRazorpay
+    ? cached!.activePlan
+    : fsDoc?.activePlan ?? cached?.activePlan ?? 'free';
+  let subscriptionStatus: SubscriptionStatus = preferCachedRazorpay
+    ? cached!.subscriptionStatus
+    : fsDoc?.subscriptionStatus ??
+      cached?.subscriptionStatus ??
+      (activePlan === 'free' ? 'free' : 'active');
+  let subscriptionStartedAt = preferCachedRazorpay
+    ? cached?.subscriptionStartedAt ?? null
+    : typeof fsDoc?.subscriptionStartedAt === 'number' && fsDoc.subscriptionStartedAt > 0
       ? fsDoc.subscriptionStartedAt
       : cached?.subscriptionStartedAt ?? null;
-  let subscriptionExpiresAt =
-    typeof fsDoc?.subscriptionExpiresAt === 'number' && fsDoc.subscriptionExpiresAt > 0
+  let subscriptionExpiresAt = preferCachedRazorpay
+    ? cached?.subscriptionExpiresAt ?? null
+    : typeof fsDoc?.subscriptionExpiresAt === 'number' && fsDoc.subscriptionExpiresAt > 0
       ? fsDoc.subscriptionExpiresAt
       : cached?.subscriptionExpiresAt ?? null;
-  let billingCycleStart =
-    typeof fsDoc?.billingCycleStart === 'number' && fsDoc.billingCycleStart > 0
+  let billingCycleStart = preferCachedRazorpay
+    ? cached?.billingCycleStart ?? subscriptionStartedAt
+    : typeof fsDoc?.billingCycleStart === 'number' && fsDoc.billingCycleStart > 0
       ? fsDoc.billingCycleStart
       : cached?.billingCycleStart ?? subscriptionStartedAt;
-  let billingCycleEnd =
-    typeof fsDoc?.billingCycleEnd === 'number' && fsDoc.billingCycleEnd > 0
+  let billingCycleEnd = preferCachedRazorpay
+    ? cached?.billingCycleEnd ?? subscriptionExpiresAt
+    : typeof fsDoc?.billingCycleEnd === 'number' && fsDoc.billingCycleEnd > 0
       ? fsDoc.billingCycleEnd
       : cached?.billingCycleEnd ?? subscriptionExpiresAt;
-  let lastSubscriptionPlan =
-    fsDoc?.lastSubscriptionPlan ?? cached?.lastSubscriptionPlan;
+  let lastSubscriptionPlan = preferCachedRazorpay
+    ? cached?.lastSubscriptionPlan ?? fsDoc?.lastSubscriptionPlan
+    : fsDoc?.lastSubscriptionPlan ?? cached?.lastSubscriptionPlan;
 
   let expiredRevertedFrom: PlanTier | null = null;
 
@@ -398,6 +431,13 @@ export function reconcileUsageCounters(params: {
     billingCycleStart: sub.billingCycleStart,
     billingCycleEnd: sub.billingCycleEnd,
     lastSubscriptionPlan: sub.lastSubscriptionPlan,
+    ...(sub.activePlan !== 'free' && stored?.verifiedSource
+      ? {
+          verifiedSource: stored.verifiedSource,
+          verifiedOrderId: stored.verifiedOrderId,
+          verifiedPaymentId: stored.verifiedPaymentId,
+        }
+      : {}),
     dailyUsageDate: todayKey,
     dailyMessagesUsed: dailyUsed,
     monthlyUsageKey: targetMonthlyKey,
@@ -712,6 +752,7 @@ export async function fetchFirestoreUserSubscriptionViaRest(params: {
     const resp = await fetch(url, {
       headers: { Authorization: `Bearer ${params.bearerToken}` },
     });
+    trackServerFirebaseRestOp('read', 'users', 1, 900);
     if (!resp.ok) return null;
     const doc = (await resp.json()) as { fields?: Record<string, FirestoreRestField> };
     const fields = doc?.fields;
@@ -752,6 +793,9 @@ export async function fetchFirestoreUserSubscriptionViaRest(params: {
       walletMessagesConsumed: readRestNumber(fields.walletMessagesConsumed) ?? 0,
       isSuspended: fields.isSuspended?.booleanValue === true,
       suspendedReason: readRestString(fields.suspendedReason),
+      updatedAt: fields.updatedAt?.timestampValue
+        ? Date.parse(fields.updatedAt.timestampValue) || undefined
+        : readRestNumber(fields.updatedAt),
     };
   } catch {
     return null;
@@ -771,6 +815,7 @@ export async function fetchQuotaPolicyFromFirestoreViaRest(params: {
     const resp = await fetch(url, {
       headers: { Authorization: `Bearer ${params.bearerToken}` },
     });
+    trackServerFirebaseRestOp('read', 'config', 1, 550);
     if (!resp.ok) return null;
     const doc = (await resp.json()) as { fields?: Record<string, FirestoreRestField> };
     const f = doc?.fields;
@@ -844,6 +889,9 @@ export async function commitFirestoreUserFieldsViaRest(params: {
         ],
       }),
     });
+    if (resp.ok) {
+      trackServerFirebaseRestOp('write', 'users', 1, 700);
+    }
     return resp.ok;
   } catch {
     return false;
@@ -916,6 +964,9 @@ export async function appendSubscriptionHistoryViaRest(params: {
         ],
       }),
     });
+    if (resp.ok) {
+      trackServerFirebaseRestOp('write', 'subscriptionHistory', 1, 650);
+    }
     return resp.ok;
   } catch {
     return false;

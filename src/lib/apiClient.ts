@@ -131,22 +131,105 @@ export async function getFirebaseAuthHeaders(
   return headers;
 }
 
+let proxyWarmupPromise: Promise<boolean> | null = null;
+let sharedBackendProbeCache: { checkedAt: number; healthy: boolean } | null = null;
+let sharedBackendProbePromise: Promise<boolean> | null = null;
+
+export function isHtmlProxyResponse(res: Response): boolean {
+  if (res.type === 'opaque' || res.type === 'opaqueredirect') return true;
+  if (res.url && res.url.includes('__cookie_check')) return true;
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  if (ct.includes('text/html')) return true;
+  return false;
+}
+
+function emitProxyAuthState(required: boolean, path = ''): void {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent(required ? 'amp-proxy-auth-required' : 'amp-proxy-auth-cleared', {
+        detail: { path, timestamp: Date.now() },
+      })
+    );
+  } catch {
+    // Ignore CustomEvent failures on older WebViews
+  }
+}
+
+async function warmUpSameOriginProxyCookies(): Promise<boolean> {
+  if (typeof window === 'undefined' || !window.location?.origin) return false;
+  if (proxyWarmupPromise) return proxyWarmupPromise;
+  proxyWarmupPromise = (async () => {
+    try {
+      const res = await fetch('/api/health', {
+        method: 'GET',
+        credentials: 'include',
+        redirect: 'follow',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      return res.ok && ct.includes('application/json');
+    } catch {
+      return false;
+    } finally {
+      window.setTimeout(() => {
+        proxyWarmupPromise = null;
+      }, 4000);
+    }
+  })();
+  return proxyWarmupPromise;
+}
+
+async function isSharedPublicBackendReachable(): Promise<boolean> {
+  const now = Date.now();
+  if (sharedBackendProbeCache && now - sharedBackendProbeCache.checkedAt < 60_000) {
+    return sharedBackendProbeCache.healthy;
+  }
+  if (sharedBackendProbePromise) return sharedBackendProbePromise;
+  sharedBackendProbePromise = (async () => {
+    try {
+      const res = await fetch(`${FALLBACK_APK_BACKEND_URL}/api/health`, {
+        method: 'GET',
+        credentials: 'omit',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      const ok = res.ok && ct.includes('application/json');
+      sharedBackendProbeCache = { checkedAt: Date.now(), healthy: ok };
+      return ok;
+    } catch {
+      sharedBackendProbeCache = { checkedAt: Date.now(), healthy: false };
+      return false;
+    } finally {
+      sharedBackendProbePromise = null;
+    }
+  })();
+  return sharedBackendProbePromise;
+}
+
 async function fetchSingleTargetWithTokenRetry(
   targetUrl: string,
   init: RequestInit,
   baseExtra: Record<string, string>,
   headers: Record<string, string>
 ): Promise<Response> {
-  const res = await fetch(targetUrl, {
+  const fetchInit: RequestInit = {
+    credentials: init.credentials ?? 'include',
+    redirect: 'follow',
     ...init,
     headers,
-  });
+  };
+  const res = await fetch(targetUrl, fetchInit);
 
-  if ((res.status === 401 || res.status === 403) && auth.currentUser) {
+  // Only refresh Firebase ID token when the Express server itself rejected the token (JSON 401/403),
+  // never when an upstream reverse proxy intercepted the request with an HTML login/redirect page.
+  if ((res.status === 401 || res.status === 403) && auth.currentUser && !isHtmlProxyResponse(res)) {
     try {
       const refreshedHeaders = await getFirebaseAuthHeaders(baseExtra, true);
       return await fetch(targetUrl, {
-        ...init,
+        ...fetchInit,
         headers: refreshedHeaders,
       });
     } catch {
@@ -159,7 +242,8 @@ async function fetchSingleTargetWithTokenRetry(
 /**
  * Performs an authenticated fetch against `/api/*` using the signed-in user's
  * Firebase ID token, automatically retrying once with a refreshed token on 401/403,
- * and falling back to same-origin `/api/*` if a configured remote VITE_API_BASE_URL fails with a network/CORS/404 error.
+ * warming up proxy session cookies if an upstream reverse proxy returns HTML 403/302,
+ * and falling back to same-origin `/api/*` (or published backend when reachable) on gateway blocks.
  */
 export async function fetchWithFirebaseAuth(
   path: string,
@@ -178,29 +262,109 @@ export async function fetchWithFirebaseAuth(
     primaryUrl !== normalizedPath &&
     normalizedPath.startsWith('/api');
 
+  const trySameOrigin = async (): Promise<Response | null> => {
+    try {
+      const sameOriginRes = await fetchSingleTargetWithTokenRetry(
+        normalizedPath,
+        init,
+        baseExtra,
+        headers
+      );
+      const ct = (sameOriginRes.headers.get('content-type') || '').toLowerCase();
+      if (
+        !isHtmlProxyResponse(sameOriginRes) &&
+        (sameOriginRes.ok ||
+          ct.includes('application/json') ||
+          ct.includes('text/event-stream'))
+      ) {
+        return sameOriginRes;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
   try {
-    const res = await fetchSingleTargetWithTokenRetry(primaryUrl, init, baseExtra, headers);
-    if (canTrySameOriginFallback && (res.status === 404 || res.status === 502 || res.status === 503)) {
+    let res = await fetchSingleTargetWithTokenRetry(primaryUrl, init, baseExtra, headers);
+
+    if (
+      canTrySameOriginFallback &&
+      (res.status === 404 || res.status === 502 || res.status === 503 || isHtmlProxyResponse(res))
+    ) {
+      const sameOriginRes = await trySameOrigin();
+      if (sameOriginRes) {
+        emitProxyAuthState(false, normalizedPath);
+        return sameOriginRes;
+      }
+    }
+
+    // Upstream AI Studio proxy intercepted /api/* with an HTML cookie/auth page (e.g., 302/403 __cookie_check).
+    if (isHtmlProxyResponse(res) && normalizedPath.startsWith('/api')) {
+      if (normalizedPath !== '/api/health') {
+        const warmed = await warmUpSameOriginProxyCookies();
+        if (warmed) {
+          const retryUrl =
+            typeof window !== 'undefined' && window.location?.origin
+              ? normalizedPath
+              : primaryUrl;
+          try {
+            const retried = await fetchSingleTargetWithTokenRetry(
+              retryUrl,
+              init,
+              baseExtra,
+              headers
+            );
+            if (!isHtmlProxyResponse(retried)) {
+              emitProxyAuthState(false, normalizedPath);
+              return retried;
+            }
+            res = retried;
+          } catch {
+            // Continue to next fallback below
+          }
+        }
+      }
+
+      if (
+        !primaryUrl.startsWith(FALLBACK_APK_BACKEND_URL) &&
+        (await isSharedPublicBackendReachable())
+      ) {
+        try {
+          const publicRes = await fetchSingleTargetWithTokenRetry(
+            `${FALLBACK_APK_BACKEND_URL}${normalizedPath}`,
+            { ...init, credentials: 'omit' },
+            baseExtra,
+            headers
+          );
+          if (!isHtmlProxyResponse(publicRes)) {
+            emitProxyAuthState(false, normalizedPath);
+            return publicRes;
+          }
+        } catch {
+          // Keep original response
+        }
+      }
+
+      emitProxyAuthState(true, normalizedPath);
+    } else if (!isHtmlProxyResponse(res) && res.status !== 0) {
+      emitProxyAuthState(false, normalizedPath);
+    }
+
+    return res;
+  } catch (err) {
+    if (canTrySameOriginFallback) {
       try {
-        const sameOriginRes = await fetchSingleTargetWithTokenRetry(
+        const fallbackRes = await fetchSingleTargetWithTokenRetry(
           normalizedPath,
           init,
           baseExtra,
           headers
         );
-        const contentType = (sameOriginRes.headers.get('content-type') || '').toLowerCase();
-        if (sameOriginRes.ok || contentType.includes('application/json')) {
-          return sameOriginRes;
+        if (!isHtmlProxyResponse(fallbackRes)) {
+          emitProxyAuthState(false, normalizedPath);
         }
-      } catch {
-        // Keep original primary response below if same-origin also fails
-      }
-    }
-    return res;
-  } catch (err) {
-    if (canTrySameOriginFallback) {
-      try {
-        return await fetchSingleTargetWithTokenRetry(normalizedPath, init, baseExtra, headers);
+        return fallbackRes;
       } catch (fallbackErr) {
         throw new Error(formatNetworkErrorMessage(fallbackErr, normalizedPath));
       }
@@ -332,7 +496,7 @@ export async function safeParseJsonResponse<T = Record<string, unknown>>(
     } else if (status >= 200 && status < 300) {
       htmlErrorMessage = `${serviceLabel} (${endpointLabel}) returned an HTML page (HTTP ${status}) instead of JSON${targetHint} — static SPA fallback intercepted the API path. Configure VITE_API_BASE_URL to your live backend server.`;
     } else if (status === 302 || status === 401 || status === 403) {
-      htmlErrorMessage = `${serviceLabel} (${endpointLabel}) returned an HTML auth/redirect page (HTTP ${status}) instead of JSON${targetHint}. Ensure the backend is reachable without proxy login or sign in on the same origin.`;
+      htmlErrorMessage = `${serviceLabel} (${endpointLabel}) returned an HTML auth/redirect page (HTTP ${status}) instead of JSON${targetHint}. Please reload the app to refresh your session cookie, or open it directly on its published URL.`;
     } else {
       htmlErrorMessage = `${serviceLabel} (${endpointLabel}) returned an HTML error page (HTTP ${status}) instead of JSON${targetHint}. Please retry shortly.`;
     }

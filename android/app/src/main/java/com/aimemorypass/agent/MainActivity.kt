@@ -3,8 +3,10 @@ package com.aimemorypass.agent
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Dialog
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -25,6 +27,7 @@ import androidx.core.content.ContextCompat
 import com.getcapacitor.Bridge
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.BridgeWebChromeClient
+import com.getcapacitor.BridgeWebViewClient
 
 class MainActivity : BridgeActivity() {
     companion object {
@@ -33,11 +36,13 @@ class MainActivity : BridgeActivity() {
 
     private var activePopupDialog: Dialog? = null
     private var activePopupWebView: WebView? = null
+    private var activePopupIsOAuth: Boolean = false
+    private var osBridge: AndroidOSBridge? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureWebViewForOAuth()
-        attachOSBridge()
+        attachOSBridge(rebindInterface = true)
         handleAuthCallbackIntent(intent)
         ensureAudioPermission()
     }
@@ -45,13 +50,13 @@ class MainActivity : BridgeActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        attachOSBridge()
+        attachOSBridge(rebindInterface = false)
         handleAuthCallbackIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
-        attachOSBridge()
+        attachOSBridge(rebindInterface = false)
         handleAuthCallbackIntent(intent)
     }
 
@@ -107,7 +112,73 @@ class MainActivity : BridgeActivity() {
             settings.userAgentString = cleanUa
         }
 
+        webView.webViewClient = object : BridgeWebViewClient(activeBridge) {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
+                val url = request?.url ?: return false
+                val scheme = url.scheme?.lowercase().orEmpty()
+                if (scheme == "com.aimemorypass.agent" && url.host == "auth-callback") {
+                    AndroidOSBridge.dispatchApkAuthCallback(url)
+                    return true
+                }
+                if (isExternalPaymentOrAppScheme(scheme)) {
+                    return tryLaunchExternalPaymentOrAppIntent(url, view)
+                }
+                return super.shouldOverrideUrlLoading(view, request)
+            }
+        }
         webView.webChromeClient = PopupBridgeWebChromeClient(activeBridge)
+    }
+
+    private fun isExternalPaymentOrAppScheme(scheme: String): Boolean {
+        return when (scheme.lowercase()) {
+            "upi", "tez", "phonepe", "paytmmp", "credpay", "bhim", "intent" -> true
+            else -> false
+        }
+    }
+
+    private fun tryLaunchExternalPaymentOrAppIntent(uri: Uri, webView: WebView? = null): Boolean {
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        return try {
+            if (scheme == "intent") {
+                val parsedIntent = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (parsedIntent.resolveActivity(packageManager) != null) {
+                    startActivity(parsedIntent)
+                    return true
+                }
+                val fallbackUrl = parsedIntent.getStringExtra("browser_fallback_url")
+                if (!fallbackUrl.isNullOrBlank() &&
+                    (fallbackUrl.startsWith("https://", ignoreCase = true) ||
+                        fallbackUrl.startsWith("http://", ignoreCase = true))
+                ) {
+                    if (webView != null) {
+                        webView.loadUrl(fallbackUrl)
+                    } else {
+                        startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        )
+                    }
+                    return true
+                }
+                return true
+            }
+
+            val externalIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(externalIntent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            true
+        } catch (_: Exception) {
+            true
+        }
     }
 
     private fun dispatchPopupClosedToParentWebView() {
@@ -126,8 +197,10 @@ class MainActivity : BridgeActivity() {
     private fun dismissPopupDialog(userCancelled: Boolean = false) {
         val dialog = activePopupDialog
         val popupWebView = activePopupWebView
+        val wasOAuthPopup = activePopupIsOAuth
         activePopupDialog = null
         activePopupWebView = null
+        activePopupIsOAuth = false
 
         try {
             CookieManager.getInstance().flush()
@@ -156,7 +229,7 @@ class MainActivity : BridgeActivity() {
             }
         }
 
-        if (userCancelled) {
+        if (userCancelled && wasOAuthPopup) {
             dispatchPopupClosedToParentWebView()
         }
     }
@@ -218,7 +291,7 @@ class MainActivity : BridgeActivity() {
             }
 
             val titleView = TextView(this@MainActivity).apply {
-                text = "Sign in with Google"
+                text = "Secure Window"
                 textSize = 15f
                 setTextColor(Color.WHITE)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -245,13 +318,37 @@ class MainActivity : BridgeActivity() {
             )
 
             popupWebView.webViewClient = object : WebViewClient() {
+                private fun updatePopupHeaderForUrl(rawUrl: String?) {
+                    val lower = rawUrl?.lowercase().orEmpty()
+                    if (lower.contains("accounts.google.com") || lower.contains("/__/auth") || lower.contains("oauth")) {
+                        activePopupIsOAuth = true
+                        titleView.text = "Sign in with Google"
+                    } else if (
+                        lower.contains("razorpay") ||
+                        lower.contains("acs") ||
+                        lower.contains("3ds") ||
+                        lower.contains("netbanking") ||
+                        lower.contains("upi") ||
+                        lower.contains("payment")
+                    ) {
+                        activePopupIsOAuth = false
+                        titleView.text = "Complete Payment"
+                    }
+                }
+
+                override fun onPageStarted(wv: WebView?, url: String?, favicon: Bitmap?) {
+                    super.onPageStarted(wv, url, favicon)
+                    updatePopupHeaderForUrl(url)
+                }
+
                 override fun shouldOverrideUrlLoading(
                     wv: WebView?,
                     request: WebResourceRequest?
                 ): Boolean {
                     val url = request?.url ?: return false
+                    updatePopupHeaderForUrl(url.toString())
                     val scheme = url.scheme?.lowercase().orEmpty()
-                    if (scheme == "http" || scheme == "https" || scheme == "about") {
+                    if (scheme == "http" || scheme == "https" || scheme == "about" || scheme == "data" || scheme == "blob") {
                         return false
                     }
                     if (scheme == "com.aimemorypass.agent" && url.host == "auth-callback") {
@@ -259,7 +356,10 @@ class MainActivity : BridgeActivity() {
                         dismissPopupDialog(userCancelled = false)
                         return true
                     }
-                    return true
+                    if (isExternalPaymentOrAppScheme(scheme)) {
+                        return tryLaunchExternalPaymentOrAppIntent(url, wv)
+                    }
+                    return tryLaunchExternalPaymentOrAppIntent(url, wv)
                 }
             }
 
@@ -283,8 +383,12 @@ class MainActivity : BridgeActivity() {
                             w: WebView?,
                             req: WebResourceRequest?
                         ): Boolean {
-                            val target = req?.url?.toString()
-                            if (!target.isNullOrBlank() && (target.startsWith("https://") || target.startsWith("http://"))) {
+                            val reqUri = req?.url
+                            val target = reqUri?.toString().orEmpty()
+                            val scheme = reqUri?.scheme?.lowercase().orEmpty()
+                            if (reqUri != null && isExternalPaymentOrAppScheme(scheme)) {
+                                tryLaunchExternalPaymentOrAppIntent(reqUri, popupWebView)
+                            } else if (target.startsWith("https://") || target.startsWith("http://")) {
                                 popupWebView.loadUrl(target)
                             }
                             w?.post {
@@ -365,11 +469,13 @@ class MainActivity : BridgeActivity() {
         }
     }
 
-    private fun attachOSBridge() {
+    private fun attachOSBridge(rebindInterface: Boolean) {
         val webView = this.bridge?.webView ?: return
-        val osBridge = AndroidOSBridge(this)
+        val instance = osBridge ?: AndroidOSBridge(this).also { osBridge = it }
         AndroidOSBridge.attachWebView(webView)
-        webView.removeJavascriptInterface("AndroidOSBridge")
-        webView.addJavascriptInterface(osBridge, "AndroidOSBridge")
+        if (rebindInterface) {
+            webView.removeJavascriptInterface("AndroidOSBridge")
+            webView.addJavascriptInterface(instance, "AndroidOSBridge")
+        }
     }
 }

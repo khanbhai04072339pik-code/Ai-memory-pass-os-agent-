@@ -207,7 +207,7 @@ service cloud.firestore {
 
     function isValidChatMessage(data, userId) {
       return data.keys().hasAll(['uid', 'role', 'content', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'role', 'content', 'detectedLanguage', 'modelUsed', 'action', 'memorySaved', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'role', 'content', 'detectedLanguage', 'modelUsed', 'action', 'taskPlan', 'memorySaved', 'createdAt', 'updatedAt']) &&
         data.uid == userId &&
         isValidId(data.uid) &&
         data.role in ['user', 'assistant'] &&
@@ -215,6 +215,7 @@ service cloud.firestore {
         (!('detectedLanguage' in data) || (data.detectedLanguage is string && data.detectedLanguage.size() <= 40)) &&
         (!('modelUsed' in data) || (data.modelUsed is string && data.modelUsed.size() <= 64)) &&
         (!('action' in data) || data.action is map) &&
+        (!('taskPlan' in data) || data.taskPlan is map) &&
         (!('memorySaved' in data) || data.memorySaved is map) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -256,7 +257,7 @@ service cloud.firestore {
 
     function isValidMediaItem(data, userId) {
       return data.keys().hasAll(['uid', 'title', 'mediaType', 'summary', 'storagePath', 'downloadUrl', 'createdAt']) &&
-        data.keys().hasOnly(['uid', 'title', 'mediaType', 'summary', 'storagePath', 'downloadUrl', 'mimeType', 'sizeBytes', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'title', 'mediaType', 'summary', 'storagePath', 'downloadUrl', 'mimeType', 'sizeBytes', 'sourceApp', 'vaultFolder', 'tags', 'mediaActionType', 'isEdited', 'createdAt']) &&
         data.uid == userId &&
         isValidId(data.uid) &&
         data.title is string && data.title.size() > 0 && data.title.size() <= 160 &&
@@ -266,33 +267,43 @@ service cloud.firestore {
         data.downloadUrl is string && data.downloadUrl.size() > 0 && data.downloadUrl.size() <= 2000 &&
         (!('mimeType' in data) || (data.mimeType is string && data.mimeType.size() <= 100)) &&
         (!('sizeBytes' in data) || (data.sizeBytes is number && data.sizeBytes >= 0)) &&
+        (!('sourceApp' in data) || (data.sourceApp is string && data.sourceApp.size() <= 64)) &&
+        (!('vaultFolder' in data) || (data.vaultFolder is string && data.vaultFolder.size() <= 64)) &&
+        (!('mediaActionType' in data) || data.mediaActionType in ['video_edit', 'video_generate', 'image_generate', 'media_import']) &&
+        (!('isEdited' in data) || data.isEdited is bool) &&
+        (!('tags' in data) || (data.tags is list && data.tags.size() <= 10 && (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 32)))) &&
         data.createdAt is timestamp;
     }
 
     function isValidPaymentRecord(data, userId) {
       return data.keys().hasAll(['uid', 'plan', 'amountInr', 'orderId', 'paymentId', 'status', 'createdAt']) &&
-        data.keys().hasOnly(['uid', 'plan', 'amountInr', 'orderId', 'paymentId', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'plan', 'amountInr', 'orderId', 'paymentId', 'status', 'gateway', 'mode', 'method', 'refundId', 'createdAt']) &&
         data.uid == userId &&
         isValidId(data.uid) &&
         data.plan in ['free', 'pro', 'ultra'] &&
-        data.amountInr is number && data.amountInr >= 0 && data.amountInr <= 10000 &&
+        data.amountInr is number && data.amountInr >= 0 && data.amountInr <= 100000 &&
         data.orderId is string && data.orderId.size() > 0 && data.orderId.size() <= 128 &&
         data.paymentId is string && data.paymentId.size() > 0 && data.paymentId.size() <= 128 &&
-        data.status in ['verified', 'downgraded'] &&
+        data.status in ['verified', 'downgraded', 'refunded'] &&
+        (!('gateway' in data) || data.gateway in ['razorpay', 'admin']) &&
+        (!('mode' in data) || data.mode in ['sandbox', 'live']) &&
+        (!('method' in data) || (data.method is string && data.method.size() <= 64)) &&
+        (!('refundId' in data) || (data.refundId is string && data.refundId.size() <= 128)) &&
         data.createdAt is timestamp;
     }
 
     function isValidSubscriptionHistoryEvent(data, userId) {
       return data.keys().hasAll(['uid', 'plan', 'action', 'amountInr', 'createdAt']) &&
-        data.keys().hasOnly(['uid', 'plan', 'previousPlan', 'action', 'amountInr', 'paymentRef', 'utrNumber', 'note', 'actorEmail', 'expiresAt', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'plan', 'previousPlan', 'action', 'amountInr', 'paymentRef', 'orderId', 'paymentId', 'note', 'actorEmail', 'expiresAt', 'createdAt']) &&
         data.uid == userId &&
         isValidId(data.uid) &&
         data.plan in ['free', 'pro', 'ultra'] &&
         (!('previousPlan' in data) || data.previousPlan in ['free', 'pro', 'ultra']) &&
-        data.action in ['activated', 'renewed', 'upgraded', 'downgraded', 'expired_to_free', 'payment_submitted', 'payment_rejected'] &&
+        data.action in ['activated', 'renewed', 'upgraded', 'downgraded', 'expired_to_free', 'payment_failed', 'payment_cancelled', 'refunded'] &&
         data.amountInr is number && data.amountInr >= 0 && data.amountInr <= 100000 &&
         (!('paymentRef' in data) || (data.paymentRef is string && data.paymentRef.size() <= 128)) &&
-        (!('utrNumber' in data) || (data.utrNumber is string && data.utrNumber.size() <= 64)) &&
+        (!('orderId' in data) || (data.orderId is string && data.orderId.size() <= 128)) &&
+        (!('paymentId' in data) || (data.paymentId is string && data.paymentId.size() <= 128)) &&
         (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
         (!('actorEmail' in data) || (data.actorEmail is string && data.actorEmail.size() <= 160)) &&
         (!('expiresAt' in data) || (data.expiresAt is number && data.expiresAt >= 0)) &&
@@ -340,53 +351,130 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    function isValidPaymentSettings(data) {
+    function isValidActivityHistoryEntry(data, userId) {
       return data.keys().hasAll([
-          'upiVpa', 'merchantName', 'proPriceInr', 'ultraPriceInr',
-          'paymentsEnabled', 'qrMode', 'updatedBy', 'updatedAt'
+          'uid', 'title', 'category', 'appName', 'status', 'amountInr', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'upiVpa', 'merchantName', 'proPriceInr', 'ultraPriceInr',
-          'paymentsEnabled', 'qrMode', 'customQrUrl', 'customQrStoragePath',
-          'updatedBy', 'updatedAt'
+          'uid', 'title', 'category', 'appName', 'destinationOrRoute',
+          'status', 'amountInr', 'paymentMethod', 'notes', 'metaSummary',
+          'hisabEntryId', 'createdAt', 'updatedAt'
         ]) &&
-        data.upiVpa is string && data.upiVpa.size() > 2 && data.upiVpa.size() <= 120 &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 160 &&
+        data.category in ['travel_flight', 'travel_train', 'travel_cab', 'booking', 'payment', 'app_action', 'other'] &&
+        data.appName is string && data.appName.size() > 0 && data.appName.size() <= 64 &&
+        (!('destinationOrRoute' in data) || (data.destinationOrRoute is string && data.destinationOrRoute.size() <= 160)) &&
+        data.status in ['completed', 'scheduled', 'pending_approval', 'cancelled'] &&
+        data.amountInr is number && data.amountInr >= 0 && data.amountInr <= 100000000 &&
+        (!('paymentMethod' in data) || data.paymentMethod in ['UPI', 'Card', 'Wallet', 'Cash', 'N/A']) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 600)) &&
+        (!('metaSummary' in data) || (data.metaSummary is string && data.metaSummary.size() <= 300)) &&
+        (!('hisabEntryId' in data) || isValidId(data.hisabEntryId)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidScheduledTask(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'planGroupId', 'originalCommand', 'taskType', 'targetApp',
+          'title', 'scheduledAt', 'scheduleLabel', 'executionMode', 'status',
+          'estimatedAmountInr', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'planGroupId', 'originalCommand', 'taskType', 'targetApp',
+          'title', 'origin', 'destination', 'routeOrTour', 'scheduledAt',
+          'scheduleLabel', 'executionMode', 'status', 'estimatedAmountInr',
+          'automationSummary', 'activityHistoryId', 'hisabEntryId',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        isValidId(data.planGroupId) &&
+        data.originalCommand is string && data.originalCommand.size() > 0 && data.originalCommand.size() <= 400 &&
+        data.taskType in ['flight', 'train', 'cab', 'hotel', 'food', 'other_booking', 'general_action'] &&
+        data.targetApp is string && data.targetApp.size() > 0 && data.targetApp.size() <= 64 &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 160 &&
+        (!('origin' in data) || (data.origin is string && data.origin.size() <= 120)) &&
+        (!('destination' in data) || (data.destination is string && data.destination.size() <= 160)) &&
+        (!('routeOrTour' in data) || (data.routeOrTour is string && data.routeOrTour.size() <= 160)) &&
+        data.scheduledAt is number && data.scheduledAt >= 0 &&
+        data.scheduleLabel is string && data.scheduleLabel.size() > 0 && data.scheduleLabel.size() <= 120 &&
+        data.executionMode in ['immediate', 'scheduled'] &&
+        data.status in ['scheduled', 'ready_for_approval', 'approved_executing', 'executed', 'cancelled'] &&
+        data.estimatedAmountInr is number && data.estimatedAmountInr >= 0 && data.estimatedAmountInr <= 100000000 &&
+        (!('automationSummary' in data) || (data.automationSummary is string && data.automationSummary.size() <= 500)) &&
+        (!('activityHistoryId' in data) || isValidId(data.activityHistoryId)) &&
+        (!('hisabEntryId' in data) || isValidId(data.hisabEntryId)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAppBuildPipeline(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'projectName', 'builderPlatform', 'targetPlatform',
+          'appPromptSpec', 'repoFullName', 'branchName', 'commitMessage',
+          'workflowName', 'stage', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'projectName', 'builderPlatform', 'targetPlatform',
+          'appPromptSpec', 'repoFullName', 'branchName', 'commitMessage',
+          'workflowName', 'stage',
+          'specApprovedAt', 'githubPushApprovedAt', 'apkBuildApprovedAt',
+          'commitSha', 'commitUrl', 'workflowRunId', 'workflowRunUrl',
+          'workflowRunStatus', 'workflowConclusion', 'apkArtifactUrl',
+          'liveOnlineUrl', 'lastError', 'activityHistoryId',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.projectName is string && data.projectName.size() > 0 && data.projectName.size() <= 120 &&
+        data.builderPlatform in ['Lovable', 'Replit', 'Bolt', 'Custom'] &&
+        data.targetPlatform in ['Web + Android APK', 'Web App', 'Android APK'] &&
+        data.appPromptSpec is string && data.appPromptSpec.size() > 0 && data.appPromptSpec.size() <= 4000 &&
+        data.repoFullName is string && data.repoFullName.size() > 0 && data.repoFullName.size() <= 160 &&
+        data.branchName is string && data.branchName.size() > 0 && data.branchName.size() <= 80 &&
+        data.commitMessage is string && data.commitMessage.size() > 0 && data.commitMessage.size() <= 200 &&
+        data.workflowName is string && data.workflowName.size() > 0 && data.workflowName.size() <= 120 &&
+        data.stage in [
+          'spec_approval', 'building_in_platform', 'ready_for_github_push',
+          'pushing_to_github', 'ready_for_apk_build', 'building_apk',
+          'completed', 'cancelled'
+        ] &&
+        (!('specApprovedAt' in data) || (data.specApprovedAt is number && data.specApprovedAt >= 0)) &&
+        (!('githubPushApprovedAt' in data) || (data.githubPushApprovedAt is number && data.githubPushApprovedAt >= 0)) &&
+        (!('apkBuildApprovedAt' in data) || (data.apkBuildApprovedAt is number && data.apkBuildApprovedAt >= 0)) &&
+        (!('commitSha' in data) || (data.commitSha is string && data.commitSha.size() <= 80)) &&
+        (!('commitUrl' in data) || (data.commitUrl is string && data.commitUrl.size() <= 500)) &&
+        (!('workflowRunId' in data) || (data.workflowRunId is number && data.workflowRunId >= 0)) &&
+        (!('workflowRunUrl' in data) || (data.workflowRunUrl is string && data.workflowRunUrl.size() <= 500)) &&
+        (!('workflowRunStatus' in data) || (data.workflowRunStatus is string && data.workflowRunStatus.size() <= 40)) &&
+        (!('workflowConclusion' in data) || (data.workflowConclusion is string && data.workflowConclusion.size() <= 40)) &&
+        (!('apkArtifactUrl' in data) || (data.apkArtifactUrl is string && data.apkArtifactUrl.size() <= 500)) &&
+        (!('liveOnlineUrl' in data) || (data.liveOnlineUrl is string && data.liveOnlineUrl.size() <= 500)) &&
+        (!('lastError' in data) || (data.lastError is string && data.lastError.size() <= 400)) &&
+        (!('activityHistoryId' in data) || isValidId(data.activityHistoryId)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentSettings(data) {
+      return data.keys().hasAll([
+          'gateway', 'gatewayMode', 'merchantName', 'proPriceInr', 'ultraPriceInr',
+          'paymentsEnabled', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'gateway', 'gatewayMode', 'merchantName', 'proPriceInr', 'ultraPriceInr',
+          'paymentsEnabled', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.gateway == 'razorpay' &&
+        data.gatewayMode in ['sandbox', 'live'] &&
         data.merchantName is string && data.merchantName.size() > 0 && data.merchantName.size() <= 120 &&
         data.proPriceInr == 399 &&
         data.ultraPriceInr == 599 &&
         data.paymentsEnabled is bool &&
-        data.qrMode in ['dynamic', 'custom'] &&
-        (!('customQrUrl' in data) || (data.customQrUrl is string && data.customQrUrl.size() <= 2000)) &&
-        (!('customQrStoragePath' in data) || (data.customQrStoragePath is string && data.customQrStoragePath.size() <= 500)) &&
         data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 160 &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidPaymentRequest(data) {
-      return data.keys().hasAll([
-          'uid', 'userEmail', 'userName', 'currentPlan', 'requestedPlan',
-          'amountInr', 'transactionRef', 'utrNumber', 'status', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'uid', 'userEmail', 'userName', 'currentPlan', 'requestedPlan',
-          'amountInr', 'transactionRef', 'utrNumber', 'screenshotUrl', 'screenshotStoragePath',
-          'promoCode', 'discountPercent', 'status', 'adminNote', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidId(data.uid) &&
-        data.userEmail is string && data.userEmail.size() <= 160 &&
-        data.userName is string && data.userName.size() > 0 && data.userName.size() <= 120 &&
-        data.currentPlan in ['free', 'pro', 'ultra'] &&
-        data.requestedPlan in ['pro', 'ultra'] &&
-        data.amountInr is number && data.amountInr >= 1 && data.amountInr <= 100000 &&
-        data.transactionRef is string && data.transactionRef.size() > 0 && data.transactionRef.size() <= 128 &&
-        data.utrNumber is string && data.utrNumber.size() <= 64 &&
-        (!('screenshotUrl' in data) || (data.screenshotUrl is string && data.screenshotUrl.size() <= 2000)) &&
-        (!('screenshotStoragePath' in data) || (data.screenshotStoragePath is string && data.screenshotStoragePath.size() <= 500)) &&
-        (!('promoCode' in data) || (data.promoCode is string && data.promoCode.size() <= 32)) &&
-        (!('discountPercent' in data) || (data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 95)) &&
-        data.status in ['pending', 'approved', 'rejected'] &&
-        (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300)) &&
-        data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
@@ -755,24 +843,17 @@ service cloud.firestore {
         incoming().createdAt == request.time;
     }
 
-    // Real-time UPI UTR & Payment Screenshot Verification Queue
-    match /paymentRequests/{requestId} {
+    // Server-verified Razorpay Orders & Webhook Audit Records (strictly server/admin write-locked)
+    match /paymentOrders/{orderId} {
       allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
-      allow get: if isValidId(requestId) && (isAdmin() || (isSignedIn() && existing().uid == request.auth.uid));
-      allow create: if isValidId(requestId) && isSignedIn() &&
-        isValidPaymentRequest(incoming()) &&
-        incoming().uid == request.auth.uid &&
-        incoming().status == 'pending' &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidId(requestId) && isFinanceOrSuperAdmin() &&
-        isValidPaymentRequest(incoming()) &&
-        existing().status != 'approved' &&
-        incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
-      allow delete: if isValidId(requestId) && isFullSuperAdmin();
+      allow get: if isValidId(orderId) && (isAdmin() || (isSignedIn() && existing().uid == request.auth.uid));
+      allow create, update, delete: if false;
+    }
+
+    match /razorpayWebhookEvents/{eventId} {
+      allow list: if isAdmin();
+      allow get: if isValidId(eventId) && isAdmin();
+      allow create, update, delete: if false;
     }
 
     // User profile & subcollections
@@ -980,7 +1061,7 @@ service cloud.firestore {
             isMutableAdmin() ||
             (isOwner(userId) && (
               (incoming().action in ['downgraded', 'expired_to_free'] && incoming().plan == 'free' && incoming().amountInr == 0) ||
-              incoming().action == 'payment_submitted'
+              (incoming().action in ['payment_failed', 'payment_cancelled'] && incoming().amountInr == 0)
             ))
           );
       }
@@ -1013,6 +1094,74 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'repeatDaily', 'timeHHMM', 'title', 'spokenMessage', 'lastTriggeredDate', 'updatedAt']);
         allow delete: if isValidId(userId) && isValidId(alarmId) && isOwner(userId) && existing().uid == request.auth.uid;
+      }
+
+      match /activityHistory/{activityId} {
+        allow list: if isValidId(userId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(activityId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(activityId) && isOwner(userId) &&
+          isValidActivityHistoryEntry(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(activityId) && isOwner(userId) &&
+          isValidActivityHistoryEntry(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'category', 'appName', 'destinationOrRoute',
+            'status', 'amountInr', 'paymentMethod', 'notes', 'metaSummary',
+            'hisabEntryId', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(activityId) && isOwner(userId) && existing().uid == request.auth.uid;
+      }
+
+      match /scheduledTasks/{taskId} {
+        allow list: if isValidId(userId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(taskId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(taskId) && isOwner(userId) &&
+          isValidScheduledTask(incoming(), userId) &&
+          incoming().status in ['scheduled', 'ready_for_approval'] &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(taskId) && isOwner(userId) &&
+          isValidScheduledTask(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().planGroupId == existing().planGroupId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'taskType', 'targetApp', 'title', 'origin', 'destination',
+            'routeOrTour', 'scheduledAt', 'scheduleLabel', 'executionMode',
+            'status', 'estimatedAmountInr', 'automationSummary',
+            'activityHistoryId', 'hisabEntryId', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(taskId) && isOwner(userId) && existing().uid == request.auth.uid;
+      }
+
+      match /appBuildPipelines/{pipelineId} {
+        allow list: if isValidId(userId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(pipelineId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(pipelineId) && isOwner(userId) &&
+          isValidAppBuildPipeline(incoming(), userId) &&
+          incoming().stage == 'spec_approval' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(pipelineId) && isOwner(userId) &&
+          isValidAppBuildPipeline(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'projectName', 'builderPlatform', 'targetPlatform',
+            'appPromptSpec', 'repoFullName', 'branchName', 'commitMessage',
+            'workflowName', 'stage',
+            'specApprovedAt', 'githubPushApprovedAt', 'apkBuildApprovedAt',
+            'commitSha', 'commitUrl', 'workflowRunId', 'workflowRunUrl',
+            'workflowRunStatus', 'workflowConclusion', 'apkArtifactUrl',
+            'liveOnlineUrl', 'lastError', 'activityHistoryId', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(pipelineId) && isOwner(userId) && existing().uid == request.auth.uid;
       }
     }
   }

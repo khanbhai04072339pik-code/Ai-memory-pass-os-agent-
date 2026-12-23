@@ -218,12 +218,53 @@ export interface GeneratedChatImage {
   modelUsed?: string;
 }
 
-export type ComposerMode = 'chat' | 'image' | 'deep';
+export type ComposerMode = 'chat' | 'deep';
 
 export interface ChatImageAttachment {
   dataUrl: string;
   mimeType: string;
   name?: string;
+}
+
+export interface GmailMessagePreview {
+  id: string;
+  threadId?: string;
+  messageIdHeader?: string;
+  from: string;
+  fromEmail: string;
+  subject: string;
+  snippetMasked: string;
+  receivedAtLabel: string;
+  receivedAtMs: number;
+  isUnread: boolean;
+  isImportant: boolean;
+  summaryHindi?: string;
+}
+
+export interface GmailTodaySummary {
+  dateLabel: string;
+  totalTodayCount: number;
+  unreadCount: number;
+  importantCount: number;
+  overallSummaryHindi: string;
+  messages: GmailMessagePreview[];
+  source: 'live_gmail' | 'demo_preview';
+  fetchedAt: number;
+  connectedEmail?: string;
+}
+
+export interface GmailEmailDraft {
+  id: string;
+  to: string;
+  subject: string;
+  body: string;
+  replyToMessageId?: string;
+  threadId?: string;
+  isReply?: boolean;
+  sourcePrompt?: string;
+  status: 'draft' | 'sent' | 'cancelled';
+  sentMessageId?: string;
+  isDemoPreview?: boolean;
 }
 
 export interface ChatMessage {
@@ -235,6 +276,14 @@ export interface ChatMessage {
   detectedLanguage?: string;
   modelUsed?: string;
   action?: AgentAction;
+  taskPlan?: ParsedTaskPlan;
+  mediaTaskPlan?: MediaTaskPlan;
+  appBuildPlan?: AppBuildPipelineInput & {
+    pipelineId?: string;
+    stage?: AppBuilderStage;
+  };
+  gmailSummary?: GmailTodaySummary;
+  gmailDraft?: GmailEmailDraft;
   memorySaved?: MemorySaveRecord;
   generatedImage?: GeneratedChatImage;
   attachedImage?: ChatImageAttachment;
@@ -276,6 +325,31 @@ export interface CodeSnippet {
   createdAt: number;
 }
 
+export type MediaActionType =
+  | 'video_edit'
+  | 'video_generate'
+  | 'image_generate'
+  | 'media_import';
+
+export interface MediaTaskPlan {
+  id: string;
+  mediaActionType: MediaActionType;
+  targetApp: string;
+  title: string;
+  promptOrEditBrief: string;
+  vaultFolder: string;
+  tags: string[];
+  steps: string[];
+  packageName: string;
+  nativeUri: string;
+  webFallbackUrl: string;
+  requiresExternalAppLaunch: boolean;
+  status: 'planned' | 'launched' | 'saved_to_vault' | 'cancelled';
+  executionNote?: string;
+  savedMediaId?: string;
+  createdAt: number;
+}
+
 export interface MediaItem {
   id: string;
   uid: string;
@@ -286,8 +360,23 @@ export interface MediaItem {
   downloadUrl: string;
   mimeType?: string;
   sizeBytes?: number;
+  sourceApp?: string;
+  vaultFolder?: string;
+  tags?: string[];
+  mediaActionType?: MediaActionType;
+  isEdited?: boolean;
   createdAt: number;
 }
+
+export type PaymentGatewayMode = 'sandbox' | 'live';
+
+export type RazorpayOrderStatus =
+  | 'created'
+  | 'attempted'
+  | 'paid'
+  | 'failed'
+  | 'cancelled'
+  | 'refunded';
 
 export interface PaymentRecord {
   id: string;
@@ -296,41 +385,102 @@ export interface PaymentRecord {
   amountInr: number;
   orderId: string;
   paymentId: string;
-  status: 'verified' | 'downgraded';
+  status: 'verified' | 'downgraded' | 'refunded';
+  gateway?: 'razorpay' | 'admin';
+  mode?: PaymentGatewayMode;
+  method?: string;
+  refundId?: string;
   createdAt: number;
 }
 
 export interface PaymentSettingsConfig {
-  upiVpa: string;
+  gateway: 'razorpay';
+  gatewayMode: PaymentGatewayMode;
   merchantName: string;
   proPriceInr: number;
   ultraPriceInr: number;
   paymentsEnabled: boolean;
-  qrMode: 'dynamic' | 'custom';
-  customQrUrl?: string;
-  customQrStoragePath?: string;
   updatedBy: string;
   updatedAt: number;
 }
 
-export interface PaymentVerificationRequest {
+export interface RazorpayOrderRecord {
   id: string;
+  orderId: string;
+  receipt: string;
   uid: string;
   userEmail: string;
   userName: string;
+  userPhone?: string;
   currentPlan: PlanTier;
   requestedPlan: Exclude<PlanTier, 'free'>;
-  amountInr: number;
-  transactionRef: string;
-  utrNumber: string;
-  screenshotUrl?: string;
-  screenshotStoragePath?: string;
+  baseAmountInr: number;
+  discountPercent: number;
+  discountAmountInr: number;
+  finalAmountInr: number;
+  amountPaise: number;
+  currency: 'INR';
   promoCode?: string;
-  discountPercent?: number;
-  status: 'pending' | 'approved' | 'rejected';
-  adminNote?: string;
+  gateway: 'razorpay';
+  mode: PaymentGatewayMode;
+  status: RazorpayOrderStatus;
+  paymentId?: string;
+  signatureVerified: boolean;
+  paymentMethod?: string;
+  paymentEmail?: string;
+  paymentContact?: string;
+  subscriptionActivated: boolean;
+  subscriptionAction?: 'activated' | 'renewed' | 'upgraded';
+  subscriptionExpiresAt?: number;
+  failureCode?: string;
+  failureReason?: string;
+  failureDescription?: string;
+  cancellationReason?: string;
+  refundId?: string;
+  refundAmountInr?: number;
+  refundStatus?: 'pending' | 'processed' | 'failed';
+  refundedAt?: number;
+  refundedBy?: string;
+  webhookConfirmed?: boolean;
+  webhookEventIds?: string[];
+  notes?: Record<string, string>;
   createdAt: number;
   updatedAt: number;
+  paidAt?: number;
+}
+
+export interface RazorpayWebhookEventRecord {
+  id: string;
+  eventId: string;
+  eventType: string;
+  mode: PaymentGatewayMode;
+  orderId?: string;
+  paymentId?: string;
+  refundId?: string;
+  signatureValid: boolean;
+  processed: boolean;
+  duplicateIgnored?: boolean;
+  outcome: string;
+  errorMessage?: string;
+  receivedAt: number;
+}
+
+export interface RazorpayPublicConfig {
+  ok: boolean;
+  gateway: 'razorpay';
+  mode: PaymentGatewayMode;
+  keyId: string | null;
+  configured: boolean;
+  webhookConfigured: boolean;
+  liveConfigured: boolean;
+  paymentsEnabled: boolean;
+  merchantName: string;
+  currency: 'INR';
+  proPriceInr: number;
+  ultraPriceInr: number;
+  keyPreview?: string | null;
+  configWarning?: string;
+  starterTierNote?: string;
 }
 
 export interface PricingSettingsConfig {
@@ -364,8 +514,9 @@ export type SubscriptionHistoryAction =
   | 'upgraded'
   | 'downgraded'
   | 'expired_to_free'
-  | 'payment_submitted'
-  | 'payment_rejected';
+  | 'payment_failed'
+  | 'payment_cancelled'
+  | 'refunded';
 
 export interface SubscriptionHistoryEntry {
   id: string;
@@ -375,7 +526,8 @@ export interface SubscriptionHistoryEntry {
   action: SubscriptionHistoryAction;
   amountInr: number;
   paymentRef?: string;
-  utrNumber?: string;
+  orderId?: string;
+  paymentId?: string;
   note?: string;
   actorEmail?: string;
   expiresAt?: number;
@@ -741,13 +893,273 @@ export interface StreamingReplyState {
   generatedImage?: GeneratedChatImage;
 }
 
+export type ActivityHistoryCategory =
+  | 'travel_flight'
+  | 'travel_train'
+  | 'travel_cab'
+  | 'booking'
+  | 'payment'
+  | 'app_action'
+  | 'other';
+
+export type ActivityHistoryStatus =
+  | 'completed'
+  | 'scheduled'
+  | 'pending_approval'
+  | 'cancelled';
+
+export type ActivityPaymentMethod = 'UPI' | 'Card' | 'Wallet' | 'Cash' | 'N/A';
+
+export interface ActivityHistoryEntry {
+  id: string;
+  uid: string;
+  title: string;
+  category: ActivityHistoryCategory;
+  appName: string;
+  destinationOrRoute?: string;
+  status: ActivityHistoryStatus;
+  amountInr: number;
+  paymentMethod?: ActivityPaymentMethod;
+  notes?: string;
+  metaSummary?: string;
+  hisabEntryId?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ActivityHistoryInput {
+  title: string;
+  category: ActivityHistoryCategory;
+  appName: string;
+  destinationOrRoute?: string;
+  status?: ActivityHistoryStatus;
+  amountInr?: number;
+  paymentMethod?: ActivityPaymentMethod;
+  notes?: string;
+  metaSummary?: string;
+}
+
+export type ScheduledTaskType =
+  | 'flight'
+  | 'train'
+  | 'cab'
+  | 'hotel'
+  | 'food'
+  | 'other_booking'
+  | 'general_action';
+
+export type ScheduledTaskExecutionMode = 'immediate' | 'scheduled';
+
+export type ScheduledTaskStatus =
+  | 'scheduled'
+  | 'ready_for_approval'
+  | 'approved_executing'
+  | 'executed'
+  | 'cancelled';
+
+export interface ParsedSubTask {
+  tempId: string;
+  taskType: ScheduledTaskType;
+  targetApp: TargetApp;
+  title: string;
+  origin?: string;
+  destination?: string;
+  routeOrTour?: string;
+  scheduledAt: number;
+  scheduleLabel: string;
+  executionMode: ScheduledTaskExecutionMode;
+  estimatedAmountInr: number;
+  automationSummary: string;
+  missingFields: string[];
+}
+
+export interface ParsedTaskPlan {
+  planGroupId: string;
+  originalCommand: string;
+  summaryText: string;
+  plannerSource: 'gemini_ai' | 'local_parser';
+  requiresUserDetails: boolean;
+  subTasks: ParsedSubTask[];
+}
+
+export interface ScheduledTask {
+  id: string;
+  uid: string;
+  planGroupId: string;
+  originalCommand: string;
+  taskType: ScheduledTaskType;
+  targetApp: TargetApp;
+  title: string;
+  origin?: string;
+  destination?: string;
+  routeOrTour?: string;
+  scheduledAt: number;
+  scheduleLabel: string;
+  executionMode: ScheduledTaskExecutionMode;
+  status: ScheduledTaskStatus;
+  estimatedAmountInr: number;
+  automationSummary?: string;
+  activityHistoryId?: string;
+  hisabEntryId?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ScheduledTaskInput {
+  taskType: ScheduledTaskType;
+  targetApp: TargetApp;
+  title: string;
+  origin?: string;
+  destination?: string;
+  routeOrTour?: string;
+  scheduledAt: number;
+  scheduleLabel: string;
+  executionMode: ScheduledTaskExecutionMode;
+  status?: ScheduledTaskStatus;
+  estimatedAmountInr: number;
+  automationSummary?: string;
+}
+
+export type AppBuilderPlatform = 'Lovable' | 'Replit' | 'Bolt' | 'Custom';
+
+export type AppBuilderStage =
+  | 'spec_approval'
+  | 'building_in_platform'
+  | 'ready_for_github_push'
+  | 'pushing_to_github'
+  | 'ready_for_apk_build'
+  | 'building_apk'
+  | 'completed'
+  | 'cancelled';
+
+export interface AppBuildPipeline {
+  id: string;
+  uid: string;
+  projectName: string;
+  builderPlatform: AppBuilderPlatform;
+  targetPlatform: 'Web + Android APK' | 'Web App' | 'Android APK';
+  appPromptSpec: string;
+  repoFullName: string;
+  branchName: string;
+  commitMessage: string;
+  workflowName: string;
+  stage: AppBuilderStage;
+  specApprovedAt?: number;
+  githubPushApprovedAt?: number;
+  apkBuildApprovedAt?: number;
+  commitSha?: string;
+  commitUrl?: string;
+  workflowRunId?: number;
+  workflowRunUrl?: string;
+  workflowRunStatus?: string;
+  workflowConclusion?: string;
+  apkArtifactUrl?: string;
+  liveOnlineUrl?: string;
+  lastError?: string;
+  activityHistoryId?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AppBuildPipelineInput {
+  projectName: string;
+  builderPlatform: AppBuilderPlatform;
+  targetPlatform: 'Web + Android APK' | 'Web App' | 'Android APK';
+  appPromptSpec: string;
+  repoFullName: string;
+  branchName: string;
+  commitMessage: string;
+  workflowName: string;
+  liveOnlineUrl?: string;
+}
+
 export type ActiveDrawerSheet =
   | null
   | 'upgrade'
-  | 'app-control'
   | 'code-vault'
-  | 'media-vault'
   | 'hisab-notes'
-  | 'call-shield'
   | 'alarms'
+  | 'activity-history'
   | 'agent-settings';
+
+export type FirebaseCollectionKey =
+  | 'users'
+  | 'userSessions'
+  | 'chats'
+  | 'messages'
+  | 'hisab'
+  | 'notes'
+  | 'codeSnippets'
+  | 'alarms'
+  | 'activityHistory'
+  | 'scheduledTasks'
+  | 'appBuildPipelines'
+  | 'config'
+  | 'paymentOrders'
+  | 'adminAuditLogs'
+  | 'promoCodes'
+  | 'scamReports'
+  | 'walletTransactions'
+  | 'adminRoles'
+  | 'adminVault'
+  | 'other';
+
+export interface FirebaseCollectionUsageEntry {
+  collection: FirebaseCollectionKey;
+  reads: number;
+  writes: number;
+  deletes: number;
+  snapshots: number;
+  approxBytes: number;
+}
+
+export interface FirebaseClientUsageSnapshot {
+  pacificDateKey: string;
+  istDateKey: string;
+  monthKey: string;
+  readsToday: number;
+  writesToday: number;
+  deletesToday: number;
+  snapshotDeliveriesToday: number;
+  approxBytesTransferredToday: number;
+  approxBytesTransferredMonth: number;
+  storageBytesUploadedMonth: number;
+  storageUploadsToday: number;
+  storageDeletesToday: number;
+  activeListenersCount: number;
+  activeListenerCollections: string[];
+  byCollection: Record<FirebaseCollectionKey, FirebaseCollectionUsageEntry>;
+  lastUpdatedAt: number;
+}
+
+export interface ServerFirebaseUsageReport {
+  ok: boolean;
+  projectId: string;
+  databaseId: string;
+  pacificDateKey: string;
+  istDateKey: string;
+  monthKey: string;
+  nextPacificResetIso: string;
+  nextMonthResetIso: string;
+  serverReadsToday: number;
+  serverWritesToday: number;
+  serverDeletesToday: number;
+  serverReadsMonth: number;
+  serverWritesMonth: number;
+  serverDeletesMonth: number;
+  serverApproxBytesMonth: number;
+  authVerificationsToday: number;
+  authAdminOpsToday: number;
+  authUsersCount: number | null;
+  authProvidersBreakdown: {
+    google: number;
+    phone: number;
+    email: number;
+    other: number;
+  } | null;
+  authUsersSource: 'firebase_admin_auth' | 'unavailable';
+  byRouteCollection: Record<string, { reads: number; writes: number; deletes: number }>;
+  lastUpdatedAt: number;
+}
+
+

@@ -97,7 +97,7 @@ export const SystemHealthPage: React.FC<SystemHealthPageProps> = ({
             type="button"
             disabled={loading || probingGemini}
             onClick={() => void onRefresh(false)}
-            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#101318] border border-slate-200 dark:border-white/10 text-xs font-medium text-slate-700 dark:text-[#E5E7EB] hover:bg-slate-50 dark:hover:bg-white/[0.04] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            className="min-h-[38px] px-3.5 py-1.5 rounded-xl cosmic-card text-xs font-medium text-slate-700 dark:text-[#E5E7EB] hover:border-blue-500/40 dark:hover:border-sky-400/40 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             {loading && !probingGemini ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -111,7 +111,7 @@ export const SystemHealthPage: React.FC<SystemHealthPageProps> = ({
             type="button"
             disabled={loading || probingGemini}
             onClick={() => void handleLiveProbe()}
-            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-950 dark:bg-amber-400 text-white dark:text-[#07090D] text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-[#07090D] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             {probingGemini ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -131,7 +131,7 @@ export const SystemHealthPage: React.FC<SystemHealthPageProps> = ({
       )}
 
       {!report && loading ? (
-        <div className="rounded-2xl bg-white dark:bg-[#101318] border border-slate-200 dark:border-white/[0.08] p-8 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-[#9CA3AF]">
+        <div className="cosmic-card rounded-2xl p-8 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-[#9CA3AF]">
           <Loader2 className="w-4 h-4 animate-spin" />
           <span>Running server diagnostics…</span>
         </div>
@@ -139,26 +139,34 @@ export const SystemHealthPage: React.FC<SystemHealthPageProps> = ({
         <>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {safeServices.length === 0 ? (
-              <div className="col-span-full rounded-2xl bg-white dark:bg-[#101318] border border-slate-200 dark:border-white/[0.08] p-6 text-xs text-slate-500 dark:text-[#9CA3AF]">
+              <div className="col-span-full cosmic-card rounded-2xl p-6 text-xs text-slate-500 dark:text-[#9CA3AF]">
                 No service diagnostic items returned by server. Click Refresh Checks to probe again.
               </div>
             ) : (
               safeServices.map((svc) => {
                 const cfg = STATUS_BADGE[svc.status] || STATUS_BADGE.unknown;
                 const StatusIcon = cfg.Icon;
+                const statusColor =
+                  svc.status === 'operational'
+                    ? 'text-emerald-700 dark:text-emerald-300'
+                    : svc.status === 'degraded'
+                      ? 'text-amber-700 dark:text-amber-300'
+                      : svc.status === 'disconnected'
+                        ? 'text-rose-700 dark:text-rose-300'
+                        : 'text-slate-600 dark:text-slate-300';
                 return (
                   <div
                     key={svc.id}
-                    className="rounded-2xl bg-white dark:bg-[#101318] border border-slate-200 dark:border-white/[0.08] p-4 space-y-2.5"
+                    className="cosmic-card rounded-2xl p-4 space-y-2.5"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <h3 className="text-xs font-semibold text-slate-900 dark:text-[#F4F5F7]">
                         {svc.label}
                       </h3>
                       <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[10px] font-semibold shrink-0 ${cfg.badgeClass}`}
+                        className={`inline-flex items-center gap-1 text-[11px] font-semibold shrink-0 ${statusColor}`}
                       >
-                        <StatusIcon className="w-3 h-3" />
+                        <StatusIcon className="w-3.5 h-3.5" />
                         <span>{cfg.label}</span>
                       </span>
                     </div>
@@ -180,7 +188,7 @@ export const SystemHealthPage: React.FC<SystemHealthPageProps> = ({
           </div>
 
           {/* Security Telemetry Counters */}
-          <div className="rounded-2xl bg-white dark:bg-[#101318] border border-slate-200 dark:border-white/[0.08] p-5 space-y-3">
+          <div className="cosmic-card rounded-2xl p-5 space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-slate-900 dark:text-[#F4F5F7] flex items-center gap-2">
                 <ShieldAlert className="w-4 h-4 text-amber-500" />
@@ -220,7 +228,7 @@ export const SystemHealthPage: React.FC<SystemHealthPageProps> = ({
           </div>
 
           {/* Recent Server Errors */}
-          <div className="rounded-2xl bg-white dark:bg-[#101318] border border-slate-200 dark:border-white/[0.08] p-5 space-y-3">
+          <div className="cosmic-card rounded-2xl p-5 space-y-3">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-[#F4F5F7]">
               Recent Server Error Log (Sanitized)
             </h3>

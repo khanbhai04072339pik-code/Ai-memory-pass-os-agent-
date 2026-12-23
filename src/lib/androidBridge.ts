@@ -45,7 +45,6 @@ export interface NativeAndroidBridgeInterface {
   openAppDetailsSettings?: () => void;
   openPlayStoreUpdate?: (packageName: string) => void;
   copyToClipboard?: (text: string) => void;
-  launchUpiPayment?: (upiUri: string, targetPackage: string) => string;
   scheduleVoiceAlarm?: (payloadJson: string) => void;
   executeAction?: (payloadJson: string) => string;
   speakNarration?: (text: string, lang: string, flush: boolean) => void;
@@ -306,9 +305,17 @@ export interface BridgeExecutionResult {
   nativeUri: string;
   webFallbackUrl: string;
   packageName: string;
+  openedInChrome?: boolean;
   accessibilityActive: boolean;
   requiresExternalApiKey: false;
   note: string;
+}
+
+export function resolveActionWebUrl(action: AgentAction): string {
+  const explicit = action.webFallbackUrl?.trim();
+  if (explicit && /^https?:\/\//i.test(explicit)) return explicit;
+  const targets = resolveAppDispatchTargets(action.app, action.payload, action.target);
+  return targets.webUrl || 'https://www.google.com';
 }
 
 /**
@@ -346,7 +353,8 @@ export async function executeAndroidOSAction(
       if (window.AndroidOSBridge?.copyToClipboard) {
         window.AndroidOSBridge.copyToClipboard(action.payload);
       } else if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(action.payload);
+        // Non-blocking so synchronous user click gesture is preserved for Chrome / intent launch
+        void navigator.clipboard.writeText(action.payload).catch(() => {});
       }
     } catch {
       // Clipboard write may require focus; non-fatal
@@ -398,6 +406,8 @@ export async function executeAndroidOSAction(
       const parsed = JSON.parse(raw) as {
         ok?: boolean;
         error?: string;
+        openedInChrome?: boolean;
+        launchedUrl?: string;
         accessibilityActive?: boolean;
       };
       if (!parsed.ok) {
@@ -408,23 +418,28 @@ export async function executeAndroidOSAction(
           nativeUri,
           webFallbackUrl,
           packageName,
+          openedInChrome: false,
           accessibilityActive: Boolean(parsed.accessibilityActive),
           requiresExternalApiKey: false,
           note: parsed.error || `Failed to launch ${action.app} (${packageName}).`,
         };
       }
+      const openedInChrome = Boolean(parsed.openedInChrome);
       return {
         ok: true,
         channel: 'android_apk_bridge',
-        launchedUri: nativeUri || resolvedPrimaryUri,
+        launchedUri: parsed.launchedUrl || nativeUri || resolvedPrimaryUri,
         nativeUri,
         webFallbackUrl,
         packageName,
+        openedInChrome,
         accessibilityActive: Boolean(parsed.accessibilityActive),
         requiresExternalApiKey: false,
-        note: parsed.accessibilityActive
-          ? `Entered ${action.app} via Native Accessibility Bridge (Auto-Input & Tap active, 0 API keys needed).`
-          : `Opened ${action.app} via Android Intent. Enable Accessibility Service in Settings for hands-free clicking inside the app.`,
+        note: openedInChrome
+          ? `${action.app} aapke phone mein install nahi tha, isliye ise Chrome browser mein khol diya hai.`
+          : parsed.accessibilityActive
+            ? `Entered ${action.app} via Native Accessibility Bridge (Auto-Input & Tap active, 0 API keys needed).`
+            : `Opened ${action.app} via Android Intent. Enable Accessibility Service in Settings for hands-free clicking inside the app.`,
       };
     } catch (err) {
       return {
@@ -434,6 +449,7 @@ export async function executeAndroidOSAction(
         nativeUri,
         webFallbackUrl,
         packageName,
+        openedInChrome: false,
         accessibilityActive: false,
         requiresExternalApiKey: false,
         note: err instanceof Error ? err.message : 'Native bridge invocation failed.',
@@ -441,20 +457,32 @@ export async function executeAndroidOSAction(
     }
   }
 
-  // LAYER 2: Universal Deep Links, Android Intent URLs & Clipboard Handoff (Zero API Keys)
+  // LAYER 2: Universal Deep Links, Android Intent URLs & Chrome Web Fallback (Zero API Keys)
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
   const isAndroidBrowser = /Android/i.test(ua);
   const isIosBrowser = /iPhone|iPad|iPod/i.test(ua);
+  const isEmbeddedIframe =
+    typeof window !== 'undefined' && window.self !== window.top;
 
   let dispatchUrl = webFallbackUrl;
-  if (isAndroidBrowser && action.app !== 'Lovable' && action.app !== 'Chrome') {
-    // On Android Chrome / Vivo Browser, Android Intent URI launches the installed app directly
-    // and automatically falls back to S.browser_fallback_url if the app isn't installed.
-    dispatchUrl = targets.androidIntentUrl || resolvedPrimaryUri;
-  } else if (isIosBrowser && nativeUri && /^(whatsapp:|upi:|mailto:|tel:|geo:)/i.test(nativeUri)) {
+  if (
+    isAndroidBrowser &&
+    !isEmbeddedIframe &&
+    action.app !== 'Lovable' &&
+    action.app !== 'Chrome'
+  ) {
+    // On Android Chrome / top-level browser, Android Intent URI launches the installed app directly
+    // and automatically falls back to S.browser_fallback_url (Chrome) if the app isn't installed.
+    dispatchUrl = targets.androidIntentUrl || webFallbackUrl;
+  } else if (
+    isIosBrowser &&
+    !isEmbeddedIframe &&
+    nativeUri &&
+    /^(whatsapp:|upi:|mailto:|tel:|geo:)/i.test(nativeUri)
+  ) {
     dispatchUrl = nativeUri;
   } else {
-    dispatchUrl = resolvedPrimaryUri;
+    dispatchUrl = webFallbackUrl || resolvedPrimaryUri;
   }
 
   const link = document.createElement('a');
@@ -467,6 +495,8 @@ export async function executeAndroidOSAction(
   link.click();
   document.body.removeChild(link);
 
+  const usedWebFallback = dispatchUrl.startsWith('http://') || dispatchUrl.startsWith('https://');
+
   return {
     ok: true,
     channel: 'os_deep_link',
@@ -474,137 +504,15 @@ export async function executeAndroidOSAction(
     nativeUri,
     webFallbackUrl,
     packageName,
+    openedInChrome: usedWebFallback,
     accessibilityActive: false,
     requiresExternalApiKey: false,
     note:
       action.app === 'Lovable'
         ? `Opened Lovable with auto-submit prompt & copied prompt to clipboard. Building live preview here as well.`
-        : isAndroidBrowser
-          ? `Launched ${action.app} via Android Deep Link Intent (${registryEntry.nativeScheme}) & copied payload to clipboard (API-free).`
-          : `Opened ${action.app} via Universal Deep Link & copied payload to clipboard (API-free).`,
-  };
-}
-
-export type UpiAppId = 'chooser' | 'gpay' | 'phonepe' | 'paytm' | 'bhim';
-
-export const UPI_APP_OPTIONS: Array<{
-  id: UpiAppId;
-  label: string;
-  packageName: string;
-  iosScheme?: string;
-}> = [
-  { id: 'chooser', label: 'Any UPI App', packageName: '' },
-  {
-    id: 'gpay',
-    label: 'Google Pay',
-    packageName: 'com.google.android.apps.nbu.paisa.user',
-    iosScheme: 'tez://upi/pay',
-  },
-  {
-    id: 'phonepe',
-    label: 'PhonePe',
-    packageName: 'com.phonepe.app',
-    iosScheme: 'phonepe://pay',
-  },
-  {
-    id: 'paytm',
-    label: 'Paytm',
-    packageName: 'net.one97.paytm',
-    iosScheme: 'paytmmp://pay',
-  },
-  {
-    id: 'bhim',
-    label: 'BHIM',
-    packageName: 'in.org.npci.upiapp',
-  },
-];
-
-export function buildUpiPaymentUri(params: {
-  vpa: string;
-  merchantName: string;
-  amountInr: number;
-  transactionNote: string;
-  transactionRef?: string;
-}): string {
-  const qs = new URLSearchParams({
-    pa: params.vpa,
-    pn: params.merchantName,
-    am: params.amountInr.toFixed(2),
-    cu: 'INR',
-  });
-  if (params.transactionNote.trim()) {
-    qs.set('tn', params.transactionNote.trim());
-  }
-  if (params.transactionRef?.trim()) {
-    qs.set('tr', params.transactionRef.trim());
-  }
-  return `upi://pay?${qs.toString()}`;
-}
-
-export function launchUpiIntent(
-  upiUri: string,
-  preferredApp: UpiAppId = 'chooser'
-): { launched: boolean; isMobileDevice: boolean; error?: string } {
-  if (typeof window === 'undefined') {
-    return { launched: false, isMobileDevice: false, error: 'Window unavailable.' };
-  }
-  const cleanUri = upiUri.trim();
-  if (!/^upi:\/\/pay\?/i.test(cleanUri)) {
-    return { launched: false, isMobileDevice: false, error: 'Invalid UPI payment URI.' };
-  }
-
-  const appMeta = UPI_APP_OPTIONS.find((item) => item.id === preferredApp) || UPI_APP_OPTIONS[0];
-  const ua = navigator.userAgent || '';
-  const isNativeApk = Boolean(window.AndroidOSBridge?.isNativeBridgeAvailable?.());
-  const isAndroid = /Android/i.test(ua);
-  const isIos = /iPhone|iPad|iPod/i.test(ua);
-  const isAndroidOrMobile = isAndroid || isIos || isNativeApk || Capacitor.isNativePlatform();
-
-  // 1. Installed Android APK bridge: invoke native ACTION_VIEW / createChooser directly
-  if (isNativeApk && typeof window.AndroidOSBridge?.launchUpiPayment === 'function') {
-    try {
-      const rawResult = window.AndroidOSBridge.launchUpiPayment(cleanUri, appMeta.packageName);
-      const parsed = JSON.parse(rawResult) as { ok?: boolean; error?: string };
-      if (!parsed.ok) {
-        return {
-          launched: false,
-          isMobileDevice: true,
-          error: parsed.error || `Unable to launch ${appMeta.label}.`,
-        };
-      }
-      return { launched: true, isMobileDevice: true };
-    } catch {
-      // Fall through to link dispatch if bridge JSON parsing fails
-    }
-  }
-
-  if (!isAndroidOrMobile) {
-    // Desktop browser cannot invoke Android UPI apps directly; guide user to QR scanner cleanly
-    return {
-      launched: true,
-      isMobileDevice: false,
-    };
-  }
-
-  // 2. Android / iOS mobile web deep link / intent dispatch
-  let dispatchUri = cleanUri;
-  const queryPart = cleanUri.replace(/^upi:\/\/pay\?/i, '');
-  if (isAndroid && appMeta.packageName) {
-    dispatchUri = `intent://pay?${queryPart}#Intent;scheme=upi;package=${appMeta.packageName};end`;
-  } else if (isIos && appMeta.iosScheme) {
-    dispatchUri = `${appMeta.iosScheme}?${queryPart}`;
-  }
-
-  const anchor = document.createElement('a');
-  anchor.href = dispatchUri;
-  anchor.style.display = 'none';
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-
-  return {
-    launched: true,
-    isMobileDevice: true,
+        : usedWebFallback
+          ? `${action.app} ko Chrome browser mein khol diya hai (payload clipboard par copy hai).`
+          : `Launched ${action.app} via Android Deep Link Intent (agar app install nahi hai to Chrome mein khul jayega).`,
   };
 }
 

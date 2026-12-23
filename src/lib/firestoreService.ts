@@ -1,28 +1,232 @@
 import {
   collection,
-  deleteDoc,
+  deleteDoc as fbDeleteDoc,
   doc,
-  getDoc,
-  onSnapshot,
+  getDoc as fbGetDoc,
+  getDocFromCache,
+  limit,
+  onSnapshot as fbOnSnapshot,
   orderBy,
   query,
-  runTransaction,
+  runTransaction as fbRunTransaction,
   serverTimestamp,
-  setDoc,
+  setDoc as fbSetDoc,
   Timestamp,
-  updateDoc,
+  updateDoc as fbUpdateDoc,
   where,
-  writeBatch,
+  writeBatch as fbWriteBatch,
+  type DocumentData,
+  type DocumentReference,
+  type DocumentSnapshot,
+  type Firestore,
+  type FirestoreError,
+  type Query,
+  type QuerySnapshot,
+  type SetOptions,
+  type Transaction,
   type Unsubscribe,
+  type WriteBatch,
 } from 'firebase/firestore';
 import {
-  deleteObject,
+  deleteObject as fbDeleteObject,
   getDownloadURL,
   ref as storageRef,
-  uploadBytesResumable,
+  uploadBytesResumable as fbUploadBytesResumable,
+  type StorageReference,
+  type UploadMetadata,
+  type UploadTask,
 } from 'firebase/storage';
 import type { User as FirebaseUser } from 'firebase/auth';
 import { auth, db, handleFirestoreError, OperationType, storage } from './firebase';
+import {
+  registerActiveFirestoreListener,
+  trackClientFirestoreOp,
+  trackClientStorageOp,
+} from './firebaseUsageTracker';
+
+function extractFirestoreTargetPath(target: unknown): string {
+  if (!target || typeof target !== 'object') return 'other';
+  const obj = target as {
+    path?: unknown;
+    _query?: { path?: { segments?: string[] }; collectionGroup?: string };
+  };
+  if (typeof obj.path === 'string' && obj.path) return obj.path;
+  if (obj._query?.path?.segments && Array.isArray(obj._query.path.segments)) {
+    return obj._query.path.segments.join('/') || 'other';
+  }
+  if (typeof obj._query?.collectionGroup === 'string') {
+    return obj._query.collectionGroup;
+  }
+  return 'other';
+}
+
+async function getDoc<AppModelType = DocumentData, DbModelType extends DocumentData = DocumentData>(
+  reference: DocumentReference<AppModelType, DbModelType>
+): Promise<DocumentSnapshot<AppModelType, DbModelType>> {
+  const snap = await fbGetDoc(reference);
+  if (!snap.metadata?.fromCache) {
+    trackClientFirestoreOp('read', extractFirestoreTargetPath(reference), 1);
+  }
+  return snap;
+}
+
+async function setDoc<AppModelType = DocumentData, DbModelType extends DocumentData = DocumentData>(
+  reference: DocumentReference<AppModelType, DbModelType>,
+  data: AppModelType,
+  options?: SetOptions
+): Promise<void> {
+  if (options) {
+    await fbSetDoc(reference, data, options);
+  } else {
+    await fbSetDoc(reference, data);
+  }
+  trackClientFirestoreOp('write', extractFirestoreTargetPath(reference), 1);
+}
+
+async function updateDoc(
+  reference: DocumentReference<unknown, DocumentData>,
+  data: Record<string, unknown>
+): Promise<void> {
+  await fbUpdateDoc(reference, data as never);
+  trackClientFirestoreOp('write', extractFirestoreTargetPath(reference), 1);
+}
+
+async function deleteDoc(reference: DocumentReference<unknown, DocumentData>): Promise<void> {
+  await fbDeleteDoc(reference);
+  trackClientFirestoreOp('delete', extractFirestoreTargetPath(reference), 1);
+}
+
+function onSnapshot<AppModelType = DocumentData, DbModelType extends DocumentData = DocumentData>(
+  target: DocumentReference<AppModelType, DbModelType>,
+  onNext: (snapshot: DocumentSnapshot<AppModelType, DbModelType>) => void,
+  onError?: (error: FirestoreError) => void
+): Unsubscribe;
+function onSnapshot<AppModelType = DocumentData, DbModelType extends DocumentData = DocumentData>(
+  target: Query<AppModelType, DbModelType>,
+  onNext: (snapshot: QuerySnapshot<AppModelType, DbModelType>) => void,
+  onError?: (error: FirestoreError) => void
+): Unsubscribe;
+function onSnapshot(
+  target: DocumentReference<unknown, DocumentData> | Query<unknown, DocumentData>,
+  onNext: (snapshot: never) => void,
+  onError?: (error: FirestoreError) => void
+): Unsubscribe {
+  const path = extractFirestoreTargetPath(target);
+  const unregisterListener = registerActiveFirestoreListener(path);
+  let isFirstDelivery = true;
+  const unsub = fbOnSnapshot(
+    target as Query<unknown, DocumentData>,
+    (snap: QuerySnapshot<unknown, DocumentData> | DocumentSnapshot<unknown, DocumentData>) => {
+      const fromCache = Boolean((snap as { metadata?: { fromCache?: boolean } })?.metadata?.fromCache);
+      if (!fromCache) {
+        if ('docChanges' in snap && typeof snap.docChanges === 'function') {
+          const changes = snap.docChanges().length;
+          const count = isFirstDelivery ? Math.max(1, snap.docs.length) : Math.max(1, changes);
+          trackClientFirestoreOp('snapshot', path, count);
+        } else {
+          trackClientFirestoreOp('snapshot', path, 1);
+        }
+      }
+      isFirstDelivery = false;
+      onNext(snap as never);
+    },
+    onError
+  );
+  return () => {
+    unregisterListener();
+    unsub();
+  };
+}
+
+function writeBatch(firestore: Firestore): WriteBatch {
+  const realBatch = fbWriteBatch(firestore);
+  const pendingWrites: Array<{ path: string; kind: 'write' | 'delete' }> = [];
+  const wrapper: WriteBatch = {
+    set(docRef: DocumentReference<unknown, DocumentData>, data: unknown, options?: SetOptions) {
+      pendingWrites.push({ path: extractFirestoreTargetPath(docRef), kind: 'write' });
+      if (options) {
+        realBatch.set(docRef, data as never, options);
+      } else {
+        realBatch.set(docRef, data as never);
+      }
+      return wrapper;
+    },
+    update(docRef: DocumentReference<unknown, DocumentData>, ...rest: unknown[]) {
+      pendingWrites.push({ path: extractFirestoreTargetPath(docRef), kind: 'write' });
+      (realBatch.update as (...args: unknown[]) => WriteBatch)(docRef, ...rest);
+      return wrapper;
+    },
+    delete(docRef: DocumentReference<unknown, DocumentData>) {
+      pendingWrites.push({ path: extractFirestoreTargetPath(docRef), kind: 'delete' });
+      realBatch.delete(docRef);
+      return wrapper;
+    },
+    async commit() {
+      await realBatch.commit();
+      for (const item of pendingWrites) {
+        trackClientFirestoreOp(item.kind, item.path, 1);
+      }
+    },
+  } as WriteBatch;
+  return wrapper;
+}
+
+async function runTransaction<T>(
+  firestore: Firestore,
+  updateFunction: (transaction: Transaction) => Promise<T>
+): Promise<T> {
+  const pendingOps: Array<{ path: string; kind: 'read' | 'write' | 'delete' }> = [];
+  const result = await fbRunTransaction(firestore, async (realTx) => {
+    pendingOps.length = 0;
+    const wrappedTx: Transaction = {
+      async get(docRef: DocumentReference<unknown, DocumentData>) {
+        const snap = await realTx.get(docRef);
+        pendingOps.push({ path: extractFirestoreTargetPath(docRef), kind: 'read' });
+        return snap;
+      },
+      set(docRef: DocumentReference<unknown, DocumentData>, data: unknown, options?: SetOptions) {
+        pendingOps.push({ path: extractFirestoreTargetPath(docRef), kind: 'write' });
+        if (options) {
+          realTx.set(docRef, data as never, options);
+        } else {
+          realTx.set(docRef, data as never);
+        }
+        return wrappedTx;
+      },
+      update(docRef: DocumentReference<unknown, DocumentData>, ...rest: unknown[]) {
+        pendingOps.push({ path: extractFirestoreTargetPath(docRef), kind: 'write' });
+        (realTx.update as (...args: unknown[]) => Transaction)(docRef, ...rest);
+        return wrappedTx;
+      },
+      delete(docRef: DocumentReference<unknown, DocumentData>) {
+        pendingOps.push({ path: extractFirestoreTargetPath(docRef), kind: 'delete' });
+        realTx.delete(docRef);
+        return wrappedTx;
+      },
+    } as Transaction;
+    return updateFunction(wrappedTx);
+  });
+  for (const op of pendingOps) {
+    trackClientFirestoreOp(op.kind, op.path, 1);
+  }
+  return result;
+}
+
+function uploadBytesResumable(
+  ref: StorageReference,
+  data: Blob | Uint8Array | ArrayBuffer,
+  metadata?: UploadMetadata
+): UploadTask {
+  const size = data instanceof Blob ? data.size : data.byteLength;
+  trackClientStorageOp('upload', size);
+  return fbUploadBytesResumable(ref, data, metadata);
+}
+
+async function deleteObject(ref: StorageReference): Promise<void> {
+  await fbDeleteObject(ref);
+  trackClientStorageOp('delete', 0);
+}
+
 import { fetchWithFirebaseAuth, safeParseJsonResponse } from './apiClient';
 import { buildDefaultEnabledApps } from './appRegistry';
 import {
@@ -48,6 +252,11 @@ import { DEFAULT_VOICE_ID } from './voiceRegistry';
 import { decryptVaultText, encryptVaultText, isEncryptedPayload } from './vaultCrypto';
 import {
   ALL_TARGET_APPS,
+  type ActivityHistoryCategory,
+  type ActivityHistoryEntry,
+  type ActivityHistoryInput,
+  type ActivityHistoryStatus,
+  type ActivityPaymentMethod,
   type AdminAuditLogEntry,
   type AdminRoleEntry,
   type AdminRoleType,
@@ -55,6 +264,10 @@ import {
   type AgentSettings,
   type AiBehaviorSettingsConfig,
   type AnnouncementAudience,
+  type AppBuilderPlatform,
+  type AppBuilderStage,
+  type AppBuildPipeline,
+  type AppBuildPipelineInput,
   type AppMasterSwitchesConfig,
   type AuditLogCategory,
   type BroadcastAlertConfig,
@@ -66,12 +279,13 @@ import {
   type FeatureKillSwitchConfig,
   type GlobalKillSwitchConfig,
   type HisabEntry,
+  type MediaActionType,
   type MediaItem,
   type MemorySaveRecord,
   type NoteEntry,
+  type ParsedTaskPlan,
   type PaymentRecord,
   type PaymentSettingsConfig,
-  type PaymentVerificationRequest,
   type PlanTier,
   type PopupBannerConfig,
   type PricingSettingsConfig,
@@ -79,10 +293,16 @@ import {
   type QuotaLimitScope,
   type QuotaSettingsConfig,
   type ScamReportEntry,
+  type ScheduledTask,
+  type ScheduledTaskExecutionMode,
+  type ScheduledTaskInput,
+  type ScheduledTaskStatus,
+  type ScheduledTaskType,
   type SubscriptionHistoryAction,
   type SubscriptionHistoryEntry,
   type SubscriptionStatus,
   type SubscriptionUsageSnapshot,
+  type TargetApp,
   type TokenUsageMetrics,
   type UserProfile,
   type UserSessionEntry,
@@ -283,6 +503,79 @@ function isTransientFirestoreSyncError(error: unknown): boolean {
   );
 }
 
+function resolveAuthProviderForFirebaseUser(
+  fbUser: FirebaseUser
+): 'google' | 'phone' | 'email' {
+  const providerIds =
+    fbUser.providerData?.map((p) => p?.providerId).filter(Boolean) || [];
+  if (providerIds.includes('google.com')) return 'google';
+  if (providerIds.includes('phone') || fbUser.phoneNumber) return 'phone';
+  if (providerIds.includes('password')) return 'email';
+  return 'google';
+}
+
+function buildInitialUserProfilePayload(
+  fbUser: FirebaseUser,
+  authProvider: 'google' | 'phone' | 'email',
+  settingsOverride?: Partial<AgentSettings>
+): { payload: Record<string, unknown>; profile: UserProfile } {
+  const fallback = buildFallbackUserProfile(fbUser, authProvider);
+  const validLang: AgentSettings['voiceLanguage'] =
+    settingsOverride?.voiceLanguage === 'en-IN' ||
+    settingsOverride?.voiceLanguage === 'hi-IN' ||
+    settingsOverride?.voiceLanguage === 'hinglish'
+      ? settingsOverride.voiceLanguage
+      : DEFAULT_AGENT_SETTINGS.voiceLanguage;
+  const preferredVoice =
+    (settingsOverride?.preferredVoice || '').trim().slice(0, 64) ||
+    DEFAULT_AGENT_SETTINGS.preferredVoice ||
+    DEFAULT_VOICE_ID;
+  const securityShieldAlwaysOn =
+    typeof settingsOverride?.securityShieldAlwaysOn === 'boolean'
+      ? settingsOverride.securityShieldAlwaysOn
+      : DEFAULT_AGENT_SETTINGS.securityShieldAlwaysOn;
+  const callSecretaryEnabled =
+    typeof settingsOverride?.callSecretaryEnabled === 'boolean'
+      ? settingsOverride.callSecretaryEnabled
+      : DEFAULT_AGENT_SETTINGS.callSecretaryEnabled;
+  const enabledApps = settingsOverride?.enabledApps
+    ? sanitizeEnabledApps(settingsOverride.enabledApps)
+    : DEFAULT_AGENT_SETTINGS.enabledApps;
+
+  const payload: Record<string, unknown> = {
+    uid: fbUser.uid,
+    name: fallback.name,
+    authProvider,
+    activePlan: 'free',
+    activeModel: PLAN_CATALOG.free.modelId,
+    subscriptionStatus: 'free',
+    subscriptionExpiresAt: 0,
+    dailyMessagesUsed: 0,
+    monthlyMessagesUsed: 0,
+    voiceLanguage: validLang,
+    preferredVoice,
+    securityShieldAlwaysOn,
+    callSecretaryEnabled,
+    enabledApps,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (fallback.email) payload.email = fallback.email.slice(0, 160);
+  if (fbUser.phoneNumber) payload.phone = fbUser.phoneNumber.slice(0, 32);
+
+  return {
+    payload,
+    profile: {
+      ...fallback,
+      voiceLanguage: validLang,
+      preferredVoice,
+      securityShieldAlwaysOn,
+      callSecretaryEnabled,
+      enabledApps,
+    },
+  };
+}
+
 export async function ensureUserProfile(
   fbUser: FirebaseUser,
   authProvider: 'google' | 'phone' | 'email'
@@ -291,59 +584,120 @@ export async function ensureUserProfile(
   const userDocRef = doc(db, 'users', fbUser.uid);
 
   const attemptSync = async (): Promise<UserProfile> => {
-    const snap = await getDoc(userDocRef);
-    const fallback = buildFallbackUserProfile(fbUser, authProvider);
-    if (snap.exists()) {
+    const { payload, profile } = buildInitialUserProfilePayload(fbUser, authProvider);
+    const existingSnap = await getDoc(userDocRef);
+    if (existingSnap.exists()) {
       return mapUserProfileDoc(
         fbUser.uid,
-        snap.data() as Record<string, unknown>,
-        fallback.name,
+        existingSnap.data() as Record<string, unknown>,
+        profile.name,
         authProvider
       );
     }
 
-    const payload: Record<string, unknown> = {
-      uid: fbUser.uid,
-      name: fallback.name,
-      authProvider,
-      activePlan: 'free',
-      activeModel: PLAN_CATALOG.free.modelId,
-      subscriptionStatus: 'free',
-      subscriptionExpiresAt: 0,
-      dailyMessagesUsed: 0,
-      monthlyMessagesUsed: 0,
-      voiceLanguage: DEFAULT_AGENT_SETTINGS.voiceLanguage,
-      preferredVoice: DEFAULT_AGENT_SETTINGS.preferredVoice || DEFAULT_VOICE_ID,
-      securityShieldAlwaysOn: DEFAULT_AGENT_SETTINGS.securityShieldAlwaysOn,
-      callSecretaryEnabled: DEFAULT_AGENT_SETTINGS.callSecretaryEnabled,
-      enabledApps: DEFAULT_AGENT_SETTINGS.enabledApps,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    if (fallback.email) payload.email = fallback.email.slice(0, 160);
-    if (fbUser.phoneNumber) payload.phone = fbUser.phoneNumber.slice(0, 32);
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userDocRef);
+      if (snap.exists()) {
+        return mapUserProfileDoc(
+          fbUser.uid,
+          snap.data() as Record<string, unknown>,
+          profile.name,
+          authProvider
+        );
+      }
 
-    await setDoc(userDocRef, payload);
-    return fallback;
+      tx.set(userDocRef, payload);
+      return profile;
+    });
   };
 
   try {
+    try {
+      const cachedSnap = await getDocFromCache(userDocRef);
+      if (cachedSnap.exists()) {
+        void getDoc(userDocRef).catch(() => undefined);
+        return mapUserProfileDoc(
+          fbUser.uid,
+          cachedSnap.data() as Record<string, unknown>,
+          buildFallbackUserProfile(fbUser, authProvider).name,
+          authProvider
+        );
+      }
+    } catch {
+      // Cache miss; proceed to network sync
+    }
     return await attemptSync();
   } catch (firstError) {
     if (isTransientFirestoreSyncError(firstError)) {
-      try {
-        await fbUser.getIdToken(true);
-      } catch {
-        // Ignore token refresh failure before retry
-      }
-      await new Promise((resolve) => setTimeout(resolve, 350));
-      try {
-        return await attemptSync();
-      } catch (retryError) {
-        handleFirestoreError(retryError, OperationType.WRITE, path);
+      if (auth.currentUser?.uid === fbUser.uid) {
+        try {
+          await fbUser.getIdToken(true);
+        } catch {
+          // Ignore token refresh failure before retry
+        }
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        if (auth.currentUser?.uid === fbUser.uid) {
+          try {
+            return await attemptSync();
+          } catch (retryError) {
+            try {
+              const cachedSnap = await getDocFromCache(userDocRef);
+              if (cachedSnap.exists()) {
+                return mapUserProfileDoc(
+                  fbUser.uid,
+                  cachedSnap.data() as Record<string, unknown>,
+                  buildFallbackUserProfile(fbUser, authProvider).name,
+                  authProvider
+                );
+              }
+            } catch {
+              // Ignore cache miss
+            }
+            handleFirestoreError(retryError, OperationType.WRITE, path);
+          }
+        }
       }
     }
+    try {
+      const cachedSnap = await getDocFromCache(userDocRef);
+      if (cachedSnap.exists()) {
+        return mapUserProfileDoc(
+          fbUser.uid,
+          cachedSnap.data() as Record<string, unknown>,
+          buildFallbackUserProfile(fbUser, authProvider).name,
+          authProvider
+        );
+      }
+    } catch {
+      // Ignore cache miss
+    }
     handleFirestoreError(firstError, OperationType.WRITE, path);
+  }
+}
+
+export async function syncRegisteredUserProfileName(
+  uid: string,
+  displayName: string,
+  email?: string | null
+): Promise<void> {
+  const cleanName = displayName.trim().slice(0, 120);
+  if (!uid || !cleanName || !auth.currentUser || auth.currentUser.uid !== uid) return;
+  try {
+    const userDocRef = doc(db, 'users', uid);
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userDocRef);
+      if (!snap.exists()) return;
+      const patch: Record<string, unknown> = {
+        name: cleanName,
+        updatedAt: serverTimestamp(),
+      };
+      if (email && email.trim()) {
+        patch.email = email.trim().slice(0, 160);
+      }
+      tx.update(userDocRef, patch);
+    });
+  } catch {
+    // Non-fatal; profile doc will sync on next snapshot/login
   }
 }
 
@@ -369,24 +723,102 @@ export async function updateAgentSettingsInCloud(
   uid: string,
   settings: AgentSettings
 ): Promise<void> {
+  const initialUser = auth.currentUser;
+  if (!initialUser || initialUser.uid !== uid) {
+    throw new Error('Authentication session mismatch while saving settings.');
+  }
+
   const path = `users/${uid}`;
-  const validLang =
+  const validLang: AgentSettings['voiceLanguage'] =
     settings.voiceLanguage === 'en-IN' ||
     settings.voiceLanguage === 'hi-IN' ||
     settings.voiceLanguage === 'hinglish'
       ? settings.voiceLanguage
       : 'hinglish';
-  try {
-    await updateDoc(doc(db, 'users', uid), {
-      voiceLanguage: validLang,
-      preferredVoice: (settings.preferredVoice || DEFAULT_VOICE_ID).slice(0, 64),
-      securityShieldAlwaysOn: Boolean(settings.securityShieldAlwaysOn),
-      callSecretaryEnabled: Boolean(settings.callSecretaryEnabled),
-      enabledApps: sanitizeEnabledApps(settings.enabledApps),
-      updatedAt: serverTimestamp(),
+  const cleanVoice = (settings.preferredVoice || '').trim().slice(0, 64) || DEFAULT_VOICE_ID;
+  const cleanApps = sanitizeEnabledApps(settings.enabledApps);
+  const patch = {
+    voiceLanguage: validLang,
+    preferredVoice: cleanVoice,
+    securityShieldAlwaysOn: Boolean(settings.securityShieldAlwaysOn),
+    callSecretaryEnabled: Boolean(settings.callSecretaryEnabled),
+    enabledApps: cleanApps,
+    updatedAt: serverTimestamp(),
+  };
+
+  const userRef = doc(db, 'users', uid);
+  const attemptUpdate = async () => {
+    const fbUser = auth.currentUser;
+    if (!fbUser || fbUser.uid !== uid) {
+      return;
+    }
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) {
+        const { payload } = buildInitialUserProfilePayload(
+          fbUser,
+          resolveAuthProviderForFirebaseUser(fbUser),
+          {
+            voiceLanguage: validLang,
+            preferredVoice: cleanVoice,
+            securityShieldAlwaysOn: Boolean(settings.securityShieldAlwaysOn),
+            callSecretaryEnabled: Boolean(settings.callSecretaryEnabled),
+            enabledApps: cleanApps,
+          }
+        );
+        tx.set(userRef, payload);
+        return;
+      }
+
+      const existing = snap.data() as Record<string, unknown>;
+      const existingApps =
+        existing.enabledApps && typeof existing.enabledApps === 'object'
+          ? (existing.enabledApps as Record<string, unknown>)
+          : {};
+      const appsUnchanged =
+        Object.keys(existingApps).length === ALL_TARGET_APPS.length &&
+        ALL_TARGET_APPS.every((appName) => existingApps[appName] === cleanApps[appName]);
+      const isNoOp =
+        existing.voiceLanguage === validLang &&
+        existing.preferredVoice === cleanVoice &&
+        existing.securityShieldAlwaysOn === Boolean(settings.securityShieldAlwaysOn) &&
+        existing.callSecretaryEnabled === Boolean(settings.callSecretaryEnabled) &&
+        appsUnchanged;
+      if (isNoOp) {
+        return;
+      }
+
+      tx.update(userRef, patch);
     });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  };
+
+  try {
+    await attemptUpdate();
+  } catch (firstError) {
+    if (!auth.currentUser || auth.currentUser.uid !== uid) {
+      return;
+    }
+    if (isTransientFirestoreSyncError(firstError)) {
+      try {
+        await auth.currentUser.getIdToken(true);
+      } catch {
+        // Ignore token refresh failure before retry
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      if (!auth.currentUser || auth.currentUser.uid !== uid) {
+        return;
+      }
+      try {
+        await attemptUpdate();
+        return;
+      } catch (retryError) {
+        if (!auth.currentUser || auth.currentUser.uid !== uid) {
+          return;
+        }
+        handleFirestoreError(retryError, OperationType.UPDATE, path);
+      }
+    }
+    handleFirestoreError(firstError, OperationType.UPDATE, path);
   }
 }
 
@@ -397,59 +829,106 @@ export async function updateUserPlanInCloud(
   paymentId: string,
   status: 'verified' | 'downgraded'
 ): Promise<void> {
-  const userPath = `users/${uid}`;
   if (plan !== 'free' || status !== 'downgraded') {
     throw new Error(
-      'Paid subscriptions must be verified and activated via UTR or Admin approval.'
+      'Paid subscriptions must be verified and activated via Razorpay or Admin approval.'
     );
   }
+  const initialUser = auth.currentUser;
+  if (!initialUser || initialUser.uid !== uid) {
+    throw new Error('Authentication session mismatch while updating subscription plan.');
+  }
+
+  const userPath = `users/${uid}`;
   const freeSpec = PLAN_CATALOG.free;
+  const cleanOrderId = (orderId || '').trim().slice(0, 128) || `switch_${Date.now()}`;
+  const cleanPaymentId = (paymentId || '').trim().slice(0, 128) || 'free_tier';
+  const userRef = doc(db, 'users', uid);
+
+  const attemptDowngrade = async () => {
+    const fbUser = auth.currentUser;
+    if (!fbUser || fbUser.uid !== uid) {
+      return;
+    }
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      const prevPlan: PlanTier =
+        snap.exists() && (snap.data().activePlan === 'pro' || snap.data().activePlan === 'ultra')
+          ? snap.data().activePlan
+          : 'free';
+
+      if (!snap.exists()) {
+        const { payload } = buildInitialUserProfilePayload(
+          fbUser,
+          resolveAuthProviderForFirebaseUser(fbUser)
+        );
+        tx.set(userRef, payload);
+      } else {
+        tx.update(userRef, {
+          activePlan: 'free',
+          activeModel: freeSpec.modelId,
+          subscriptionStatus: 'cancelled',
+          subscriptionExpiresAt: 0,
+          billingCycleStart: 0,
+          billingCycleEnd: 0,
+          lastSubscriptionPlan: prevPlan,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const payId = generateId('pay');
+      tx.set(doc(db, 'users', uid, 'payments', payId), {
+        uid,
+        plan: 'free',
+        amountInr: 0,
+        orderId: cleanOrderId,
+        paymentId: cleanPaymentId,
+        status: 'downgraded',
+        createdAt: serverTimestamp(),
+      });
+
+      const histId = generateId('sub');
+      tx.set(doc(db, 'users', uid, 'subscriptionHistory', histId), {
+        uid,
+        plan: 'free',
+        previousPlan: prevPlan,
+        action: 'downgraded',
+        amountInr: 0,
+        paymentRef: cleanOrderId,
+        note: 'Returned to permanently Free Plan (₹0).',
+        expiresAt: 0,
+        createdAt: serverTimestamp(),
+      });
+    });
+  };
+
   try {
-    const snap = await getDoc(doc(db, 'users', uid));
-    const prevPlan: PlanTier =
-      snap.exists() && (snap.data().activePlan === 'pro' || snap.data().activePlan === 'ultra')
-        ? snap.data().activePlan
-        : 'free';
-
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'users', uid), {
-      activePlan: 'free',
-      activeModel: freeSpec.modelId,
-      subscriptionStatus: 'cancelled',
-      subscriptionExpiresAt: 0,
-      billingCycleStart: 0,
-      billingCycleEnd: 0,
-      lastSubscriptionPlan: prevPlan,
-      updatedAt: serverTimestamp(),
-    });
-
-    const payId = generateId('pay');
-    batch.set(doc(db, 'users', uid, 'payments', payId), {
-      uid,
-      plan: 'free',
-      amountInr: 0,
-      orderId: orderId.slice(0, 128),
-      paymentId: paymentId.slice(0, 128),
-      status: 'downgraded',
-      createdAt: serverTimestamp(),
-    });
-
-    const histId = generateId('sub');
-    batch.set(doc(db, 'users', uid, 'subscriptionHistory', histId), {
-      uid,
-      plan: 'free',
-      previousPlan: prevPlan,
-      action: 'downgraded',
-      amountInr: 0,
-      paymentRef: orderId.slice(0, 128),
-      note: 'Returned to permanently Free Plan (₹0).',
-      expiresAt: 0,
-      createdAt: serverTimestamp(),
-    });
-
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, userPath);
+    await attemptDowngrade();
+  } catch (firstError) {
+    if (!auth.currentUser || auth.currentUser.uid !== uid) {
+      return;
+    }
+    if (isTransientFirestoreSyncError(firstError)) {
+      try {
+        await auth.currentUser.getIdToken(true);
+      } catch {
+        // Ignore token refresh failure before retry
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      if (!auth.currentUser || auth.currentUser.uid !== uid) {
+        return;
+      }
+      try {
+        await attemptDowngrade();
+        return;
+      } catch (retryError) {
+        if (!auth.currentUser || auth.currentUser.uid !== uid) {
+          return;
+        }
+        handleFirestoreError(retryError, OperationType.UPDATE, userPath);
+      }
+    }
+    handleFirestoreError(firstError, OperationType.UPDATE, userPath);
   }
 }
 
@@ -562,6 +1041,7 @@ export function subscribeMessages(
             : undefined,
           modelUsed: data.modelUsed ? String(data.modelUsed) : undefined,
           action: data.action ? (data.action as AgentAction) : undefined,
+          taskPlan: data.taskPlan ? (data.taskPlan as ParsedTaskPlan) : undefined,
           memorySaved: data.memorySaved
             ? (data.memorySaved as MemorySaveRecord)
             : undefined,
@@ -586,6 +1066,7 @@ export async function addChatMessage(
     detectedLanguage?: string;
     modelUsed?: string;
     action?: AgentAction;
+    taskPlan?: ParsedTaskPlan;
     memorySaved?: MemorySaveRecord;
   }
 ): Promise<string> {
@@ -606,6 +1087,9 @@ export async function addChatMessage(
   }
   if (msg.action) {
     payload.action = stripUndefinedDeep(msg.action);
+  }
+  if (msg.taskPlan) {
+    payload.taskPlan = stripUndefinedDeep(msg.taskPlan);
   }
   if (msg.memorySaved) {
     payload.memorySaved = stripUndefinedDeep(msg.memorySaved);
@@ -718,22 +1202,32 @@ export function subscribeNotes(
   return onSnapshot(
     q,
     async (snap) => {
-      const decryptedNotes = await Promise.all(
-        snap.docs.map(async (d) => {
-          const data = d.data();
-          const rawContent = String(data.content || '');
-          const plainContent = await decryptVaultText(uid, rawContent);
-          return {
-            id: d.id,
-            uid: String(data.uid),
-            title: String(data.title || ''),
-            content: plainContent,
-            createdAt: toMillis(data.createdAt),
-            updatedAt: toMillis(data.updatedAt),
-          };
-        })
-      );
-      onData(decryptedNotes);
+      try {
+        const decryptedNotes = await Promise.all(
+          snap.docs.map(async (d) => {
+            const data = d.data();
+            const rawContent = String(data.content || '');
+            let plainContent = rawContent;
+            try {
+              plainContent = await decryptVaultText(uid, rawContent);
+            } catch {
+              // Keep raw fallback text if decryption fails on an entry
+            }
+            return {
+              id: d.id,
+              uid: String(data.uid),
+              title: String(data.title || ''),
+              content: plainContent,
+              createdAt: toMillis(data.createdAt),
+              updatedAt: toMillis(data.updatedAt),
+            };
+          })
+        );
+        onData(decryptedNotes);
+      } catch (err) {
+        console.warn(`Firestore notes decrypt handler warning (${path}):`, err);
+        onData([]);
+      }
     },
     (error) => {
       onData([]);
@@ -863,6 +1357,15 @@ export function subscribeMediaItems(
             downloadUrl: String(data.downloadUrl || ''),
             mimeType: data.mimeType ? String(data.mimeType) : undefined,
             sizeBytes: typeof data.sizeBytes === 'number' ? data.sizeBytes : undefined,
+            sourceApp: data.sourceApp ? String(data.sourceApp) : undefined,
+            vaultFolder: data.vaultFolder ? String(data.vaultFolder) : undefined,
+            tags: Array.isArray(data.tags)
+              ? data.tags.map((t) => String(t)).filter(Boolean).slice(0, 10)
+              : undefined,
+            mediaActionType: data.mediaActionType
+              ? (String(data.mediaActionType) as MediaActionType)
+              : undefined,
+            isEdited: typeof data.isEdited === 'boolean' ? data.isEdited : undefined,
             createdAt: toMillis(data.createdAt),
           };
         })
@@ -876,12 +1379,56 @@ export function subscribeMediaItems(
   );
 }
 
+export interface MediaVaultExtendedMeta {
+  sourceApp?: string;
+  vaultFolder?: string;
+  tags?: string[];
+  mediaActionType?: MediaActionType;
+  isEdited?: boolean;
+}
+
+function buildOptionalMediaMetaFields(meta?: MediaVaultExtendedMeta): Record<string, unknown> {
+  if (!meta) return {};
+  const extra: Record<string, unknown> = {};
+  if (meta.sourceApp?.trim()) {
+    extra.sourceApp = meta.sourceApp.trim().slice(0, 64);
+  }
+  if (meta.vaultFolder?.trim()) {
+    extra.vaultFolder = meta.vaultFolder.trim().slice(0, 64);
+  }
+  if (
+    meta.mediaActionType === 'video_edit' ||
+    meta.mediaActionType === 'video_generate' ||
+    meta.mediaActionType === 'image_generate' ||
+    meta.mediaActionType === 'media_import'
+  ) {
+    extra.mediaActionType = meta.mediaActionType;
+  }
+  if (typeof meta.isEdited === 'boolean') {
+    extra.isEdited = meta.isEdited;
+  }
+  if (Array.isArray(meta.tags)) {
+    const cleanTags = Array.from(
+      new Set(
+        meta.tags
+          .map((t) => String(t || '').trim().replace(/^#/, '').slice(0, 32))
+          .filter(Boolean)
+      )
+    ).slice(0, 10);
+    if (cleanTags.length > 0) {
+      extra.tags = cleanTags;
+    }
+  }
+  return extra;
+}
+
 export async function uploadMediaFileToVault(
   uid: string,
   file: File,
   title: string,
   summary: string,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  meta?: MediaVaultExtendedMeta
 ): Promise<string> {
   const mediaId = generateId('media');
   const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
@@ -924,11 +1471,72 @@ export async function uploadMediaFileToVault(
       downloadUrl: downloadUrl.slice(0, 2000),
       mimeType: (file.type || 'application/octet-stream').slice(0, 100),
       sizeBytes: file.size,
+      ...buildOptionalMediaMetaFields(meta),
       createdAt: serverTimestamp(),
     });
     return mediaId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function saveMediaStudioRecordToVault(
+  uid: string,
+  params: {
+    title: string;
+    mediaType: MediaItem['mediaType'];
+    summary: string;
+    downloadUrl: string;
+    storagePath?: string;
+    mimeType?: string;
+    sizeBytes?: number;
+    meta?: MediaVaultExtendedMeta;
+  }
+): Promise<string> {
+  const mediaId = generateId('media');
+  const path = `users/${uid}/mediaItems/${mediaId}`;
+  const cleanTitle = (params.title || 'Studio Media Asset').trim().slice(0, 160);
+  const cleanSummary = (params.summary || 'Saved from Cross-App Media Studio').trim().slice(0, 1000);
+  const cleanStoragePath = (params.storagePath || `studio/${params.mediaType}/${mediaId}`)
+    .trim()
+    .slice(0, 500);
+  const cleanDownloadUrl = (params.downloadUrl || 'https://photos.google.com/')
+    .trim()
+    .slice(0, 2000);
+
+  let timerId: number | undefined;
+  try {
+    await Promise.race([
+      setDoc(doc(db, 'users', uid, 'mediaItems', mediaId), {
+        uid,
+        title: cleanTitle || 'Studio Media Asset',
+        mediaType: params.mediaType,
+        summary: cleanSummary || 'Saved from Cross-App Media Studio',
+        storagePath: cleanStoragePath,
+        downloadUrl: cleanDownloadUrl,
+        ...(params.mimeType ? { mimeType: params.mimeType.slice(0, 100) } : {}),
+        ...(typeof params.sizeBytes === 'number' && params.sizeBytes >= 0
+          ? { sizeBytes: params.sizeBytes }
+          : {}),
+        ...buildOptionalMediaMetaFields(params.meta),
+        createdAt: serverTimestamp(),
+      }),
+      new Promise<never>((_, reject) => {
+        timerId = window.setTimeout(
+          () => reject(new Error('Media Vault save timed out (4.5s). Please retry.')),
+          4500
+        );
+      }),
+    ]);
+    return mediaId;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('timed out')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.CREATE, path);
+    throw error;
+  } finally {
+    if (timerId !== undefined) window.clearTimeout(timerId);
   }
 }
 
@@ -939,6 +1547,11 @@ export async function uploadGeneratedChatImage(
     title?: string;
     summary?: string;
     saveToMediaVault?: boolean;
+    sourceApp?: string;
+    vaultFolder?: string;
+    tags?: string[];
+    mediaActionType?: MediaActionType;
+    isEdited?: boolean;
   }
 ): Promise<string | null> {
   try {
@@ -986,6 +1599,13 @@ export async function uploadGeneratedChatImage(
           downloadUrl: downloadUrl.slice(0, 2000),
           mimeType: mimeType.slice(0, 100),
           sizeBytes: bytes.byteLength,
+          ...buildOptionalMediaMetaFields({
+            sourceApp: vaultMeta?.sourceApp || 'AI Studio',
+            vaultFolder: vaultMeta?.vaultFolder || 'Generated',
+            tags: vaultMeta?.tags,
+            mediaActionType: vaultMeta?.mediaActionType || 'image_generate',
+            isEdited: vaultMeta?.isEdited ?? false,
+          }),
           createdAt: serverTimestamp(),
         });
       } catch (vaultErr) {
@@ -1278,7 +1898,7 @@ export async function deleteVoiceAlarm(uid: string, alarmId: string): Promise<vo
   }
 }
 
-// Global Payment Settings (config/paymentSettings) & Super Admin Management
+// Global Razorpay Payment Settings (config/paymentSettings) & Super Admin Management
 export function subscribePaymentSettings(
   onData: (settings: PaymentSettingsConfig) => void
 ): Unsubscribe {
@@ -1292,18 +1912,14 @@ export function subscribePaymentSettings(
       }
       const data = snap.data();
       onData({
-        upiVpa: String(data.upiVpa || DEFAULT_PAYMENT_SETTINGS.upiVpa),
+        gateway: 'razorpay',
+        gatewayMode: data.gatewayMode === 'live' ? 'live' : 'sandbox',
         merchantName: String(data.merchantName || DEFAULT_PAYMENT_SETTINGS.merchantName),
         // Permanent product pricing locked at ₹399 (Pro) and ₹599 (Ultra Pro)
         proPriceInr: PERMANENT_PLAN_PRICES_INR.pro,
         ultraPriceInr: PERMANENT_PLAN_PRICES_INR.ultra,
         paymentsEnabled:
           typeof data.paymentsEnabled === 'boolean' ? data.paymentsEnabled : true,
-        qrMode: data.qrMode === 'custom' ? 'custom' : 'dynamic',
-        customQrUrl: data.customQrUrl ? String(data.customQrUrl) : '',
-        customQrStoragePath: data.customQrStoragePath
-          ? String(data.customQrStoragePath)
-          : '',
         updatedBy: String(data.updatedBy || DEFAULT_PAYMENT_SETTINGS.updatedBy),
         updatedAt: toMillis(data.updatedAt),
       });
@@ -1322,214 +1938,21 @@ export async function savePaymentSettings(
 ): Promise<void> {
   const path = 'config/paymentSettings';
   const payload: Record<string, unknown> = {
-    upiVpa: next.upiVpa.trim().slice(0, 120),
-    merchantName: next.merchantName.trim().slice(0, 120),
+    gateway: 'razorpay',
+    gatewayMode: next.gatewayMode === 'live' ? 'live' : 'sandbox',
+    merchantName: next.merchantName.trim().slice(0, 120) || 'AI Memory Pass',
     proPriceInr: PERMANENT_PLAN_PRICES_INR.pro,
     ultraPriceInr: PERMANENT_PLAN_PRICES_INR.ultra,
     paymentsEnabled: Boolean(next.paymentsEnabled),
-    qrMode: next.qrMode === 'custom' ? 'custom' : 'dynamic',
     updatedBy: adminEmail.trim().slice(0, 160),
     updatedAt: serverTimestamp(),
   };
-  if (next.customQrUrl && next.customQrUrl.trim()) {
-    payload.customQrUrl = next.customQrUrl.trim().slice(0, 2000);
-  }
-  if (next.customQrStoragePath && next.customQrStoragePath.trim()) {
-    payload.customQrStoragePath = next.customQrStoragePath.trim().slice(0, 500);
-  }
 
   try {
     await setDoc(doc(db, 'config', 'paymentSettings'), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
-}
-
-export async function uploadAdminCustomQr(
-  adminUid: string,
-  file: File,
-  onProgress?: (percent: number) => void
-): Promise<{ downloadUrl: string; storagePath: string }> {
-  const qrId = generateId('qr');
-  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
-  const storagePath = `users/${adminUid}/admin_qr/${qrId}_${safeName}`;
-  const fileRef = storageRef(storage, storagePath);
-
-  const uploadTask = uploadBytesResumable(fileRef, file, {
-    contentType: file.type || 'image/png',
-  });
-
-  await new Promise<void>((resolve, reject) => {
-    uploadTask.on(
-      'state_changed',
-      (snapshot) => {
-        if (onProgress && snapshot.totalBytes > 0) {
-          onProgress(Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100));
-        }
-      },
-      (err) => reject(err),
-      () => resolve()
-    );
-  });
-
-  const downloadUrl = await getDownloadURL(fileRef);
-  return { downloadUrl, storagePath };
-}
-
-export async function uploadUserPaymentScreenshot(
-  uid: string,
-  file: File,
-  onProgress?: (percent: number) => void
-): Promise<{ downloadUrl: string; storagePath: string }> {
-  const proofId = generateId('proof');
-  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
-  const storagePath = `users/${uid}/payment_proofs/${proofId}_${safeName}`;
-  const fileRef = storageRef(storage, storagePath);
-
-  const uploadTask = uploadBytesResumable(fileRef, file, {
-    contentType: file.type || 'image/png',
-  });
-
-  await new Promise<void>((resolve, reject) => {
-    uploadTask.on(
-      'state_changed',
-      (snapshot) => {
-        if (onProgress && snapshot.totalBytes > 0) {
-          onProgress(Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100));
-        }
-      },
-      (err) => reject(err),
-      () => resolve()
-    );
-  });
-
-  const downloadUrl = await getDownloadURL(fileRef);
-  return { downloadUrl, storagePath };
-}
-
-export async function submitPaymentVerificationRequest(params: {
-  uid: string;
-  userEmail: string;
-  userName: string;
-  currentPlan: PlanTier;
-  requestedPlan: Exclude<PlanTier, 'free'>;
-  amountInr: number;
-  transactionRef: string;
-  utrNumber: string;
-  screenshotUrl?: string;
-  screenshotStoragePath?: string;
-  promoCode?: string;
-  discountPercent?: number;
-}): Promise<string> {
-  const reqId = generateId('preq');
-  const path = `paymentRequests/${reqId}`;
-  const normalizedUtr =
-    params.utrNumber?.trim().slice(0, 64) ||
-    (params.screenshotUrl?.trim() ? 'SCREENSHOT_ATTACHED' : 'UPI_INTENT_PENDING');
-  const payload: Record<string, unknown> = {
-    uid: params.uid,
-    userEmail: (params.userEmail || 'No email').slice(0, 160),
-    userName: (params.userName || 'User').slice(0, 120),
-    currentPlan: params.currentPlan,
-    requestedPlan: params.requestedPlan,
-    amountInr: Math.max(1, Math.min(100000, Math.round(params.amountInr))),
-    transactionRef: params.transactionRef.slice(0, 128),
-    utrNumber: normalizedUtr,
-    status: 'pending',
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-  if (params.screenshotUrl && params.screenshotUrl.trim()) {
-    payload.screenshotUrl = params.screenshotUrl.trim().slice(0, 2000);
-  }
-  if (params.screenshotStoragePath && params.screenshotStoragePath.trim()) {
-    payload.screenshotStoragePath = params.screenshotStoragePath.trim().slice(0, 500);
-  }
-  if (params.promoCode && params.promoCode.trim()) {
-    payload.promoCode = params.promoCode.trim().toUpperCase().slice(0, 32);
-  }
-  if (typeof params.discountPercent === 'number' && params.discountPercent > 0) {
-    payload.discountPercent = Math.max(0, Math.min(95, Math.round(params.discountPercent)));
-  }
-
-  try {
-    await setDoc(doc(db, 'paymentRequests', reqId), payload);
-    try {
-      const histId = generateId('sub');
-      const isDirectUpiNoUtr = normalizedUtr === 'UPI_INTENT_PENDING';
-      await setDoc(doc(db, 'users', params.uid, 'subscriptionHistory', histId), {
-        uid: params.uid,
-        plan: params.requestedPlan,
-        previousPlan: params.currentPlan,
-        action: 'payment_submitted',
-        amountInr: Math.max(1, Math.min(100000, Math.round(params.amountInr))),
-        paymentRef: params.transactionRef.slice(0, 128),
-        utrNumber: normalizedUtr,
-        note: isDirectUpiNoUtr
-          ? `Direct UPI upgrade request submitted for ${PLAN_CATALOG[params.requestedPlan].name} verification.`
-          : `Submitted UPI payment proof (${normalizedUtr}) for ${PLAN_CATALOG[params.requestedPlan].name} verification.`,
-        createdAt: serverTimestamp(),
-      });
-    } catch {
-      // Non-fatal if history append is delayed
-    }
-    return reqId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
-}
-
-export function subscribeUserPaymentRequests(
-  uid: string,
-  onData: (requests: PaymentVerificationRequest[]) => void
-): Unsubscribe {
-  const path = 'paymentRequests';
-  const q = query(collection(db, 'paymentRequests'), where('uid', '==', uid));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const items = snap.docs
-        .map((d) => mapPaymentVerificationRequest(d.id, d.data()))
-        .sort((a, b) => b.createdAt - a.createdAt);
-      onData(items);
-    },
-    (error) => {
-      onData([]);
-      if (!auth.currentUser) return;
-      console.error(`Firestore listener LIST error (${path}):`, error instanceof Error ? error.message : String(error));
-    }
-  );
-}
-
-function mapPaymentVerificationRequest(
-  id: string,
-  data: Record<string, unknown>
-): PaymentVerificationRequest {
-  return {
-    id,
-    uid: String(data.uid || ''),
-    userEmail: String(data.userEmail || ''),
-    userName: String(data.userName || 'User'),
-    currentPlan: (data.currentPlan as PlanTier) || 'free',
-    requestedPlan: data.requestedPlan === 'ultra' ? 'ultra' : 'pro',
-    amountInr: Number(data.amountInr || 0),
-    transactionRef: String(data.transactionRef || ''),
-    utrNumber: String(data.utrNumber || ''),
-    screenshotUrl: data.screenshotUrl ? String(data.screenshotUrl) : undefined,
-    screenshotStoragePath: data.screenshotStoragePath
-      ? String(data.screenshotStoragePath)
-      : undefined,
-    promoCode: data.promoCode ? String(data.promoCode) : undefined,
-    discountPercent:
-      typeof data.discountPercent === 'number' ? data.discountPercent : undefined,
-    status:
-      data.status === 'approved' || data.status === 'rejected'
-        ? data.status
-        : 'pending',
-    adminNote: data.adminNote ? String(data.adminNote) : undefined,
-    createdAt: toMillis(data.createdAt),
-    updatedAt: toMillis(data.updatedAt),
-  };
 }
 
 export function subscribeAllUsersForAdmin(
@@ -1552,30 +1975,6 @@ export function subscribeAllUsersForAdmin(
       const msg = error instanceof Error ? error.message : String(error);
       console.error(`Firestore admin LIST error (${path}):`, msg);
       onError?.(`Unable to load Users (${msg}).`);
-    }
-  );
-}
-
-export function subscribeAllPaymentRequestsForAdmin(
-  onData: (requests: PaymentVerificationRequest[]) => void,
-  onError?: (message: string) => void
-): Unsubscribe {
-  const path = 'paymentRequests';
-  return onSnapshot(
-    collection(db, 'paymentRequests'),
-    (snap) => {
-      const docs = Array.isArray(snap?.docs) ? snap.docs : [];
-      const items = docs
-        .map((d) => mapPaymentVerificationRequest(d.id, (d.data() || {}) as Record<string, unknown>))
-        .sort((a, b) => b.createdAt - a.createdAt);
-      onData(items);
-    },
-    (error) => {
-      onData([]);
-      if (!auth.currentUser) return;
-      const msg = error instanceof Error ? error.message : String(error);
-      console.error(`Firestore admin LIST error (${path}):`, msg);
-      onError?.(`Unable to load Transactions / UTR queue (${msg}).`);
     }
   );
 }
@@ -1697,167 +2096,6 @@ export async function adminSetUserSuspended(
   }
 }
 
-export async function adminApprovePaymentRequest(
-  request: PaymentVerificationRequest,
-  targetPlan: Exclude<PlanTier, 'free'>,
-  adminNote = 'Verified & approved by Super Admin',
-  actorEmail = 'admin'
-): Promise<void> {
-  const reqPath = `paymentRequests/${request.id}`;
-  const planSpec = PLAN_CATALOG[targetPlan];
-  try {
-    const reqSnap = await getDoc(doc(db, 'paymentRequests', request.id));
-    if (reqSnap.exists() && reqSnap.data()?.status === 'approved') {
-      throw new Error('This payment request has already been verified and approved.');
-    }
-
-    const userSnap = await getDoc(doc(db, 'users', request.uid));
-    const userData = userSnap.exists() ? (userSnap.data() as Record<string, unknown>) : {};
-    const prevPlan: PlanTier =
-      userData.activePlan === 'pro' || userData.activePlan === 'ultra'
-        ? userData.activePlan
-        : request.currentPlan || 'free';
-    const existingExp = Number(userData.subscriptionExpiresAt || 0);
-    const now = Date.now();
-    const isRenewal = prevPlan === targetPlan && existingExp > now;
-    const nextExpiresAt = isRenewal
-      ? existingExp + SUBSCRIPTION_BILLING_PERIOD_MS
-      : now + SUBSCRIPTION_BILLING_PERIOD_MS;
-    const cycleStart = now;
-    const cycleEnd = now + SUBSCRIPTION_BILLING_PERIOD_MS;
-    const action: SubscriptionHistoryAction = isRenewal
-      ? 'renewed'
-      : prevPlan === 'pro' && targetPlan === 'ultra'
-        ? 'upgraded'
-        : 'activated';
-
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'paymentRequests', request.id), {
-      status: 'approved',
-      adminNote: adminNote.slice(0, 300),
-      updatedAt: serverTimestamp(),
-    });
-    batch.update(doc(db, 'users', request.uid), {
-      activePlan: targetPlan,
-      activeModel: planSpec.modelId,
-      subscriptionStatus: 'active',
-      subscriptionStartedAt: now,
-      subscriptionExpiresAt: nextExpiresAt,
-      billingCycleStart: cycleStart,
-      billingCycleEnd: cycleEnd,
-      lastSubscriptionPlan: prevPlan,
-      monthlyUsageKey: `${targetPlan}_cycle_${cycleStart}`,
-      monthlyMessagesUsed: 0,
-      updatedAt: serverTimestamp(),
-    });
-    const payId = generateId('pay');
-    batch.set(doc(db, 'users', request.uid, 'payments', payId), {
-      uid: request.uid,
-      plan: targetPlan,
-      amountInr: Math.max(0, Math.round(request.amountInr)),
-      orderId: (request.transactionRef || request.id).slice(0, 128),
-      paymentId: (request.utrNumber || 'UTR_VERIFIED').slice(0, 128),
-      status: 'verified',
-      createdAt: serverTimestamp(),
-    });
-    const histId = generateId('sub');
-    batch.set(doc(db, 'users', request.uid, 'subscriptionHistory', histId), {
-      uid: request.uid,
-      plan: targetPlan,
-      previousPlan: prevPlan,
-      action,
-      amountInr: Math.max(0, Math.round(request.amountInr)),
-      paymentRef: request.transactionRef.slice(0, 128),
-      utrNumber: request.utrNumber.slice(0, 64),
-      note: adminNote.slice(0, 300),
-      actorEmail: actorEmail.slice(0, 160),
-      expiresAt: nextExpiresAt,
-      createdAt: serverTimestamp(),
-    });
-    await batch.commit();
-
-    // Sync server quota ledger cleanly (non-blocking if Firestore commit succeeded)
-    try {
-      const res = await fetchWithFirebaseAuth('/api/payments/admin-verify', {
-        method: 'POST',
-        body: JSON.stringify({
-          adminEmail: actorEmail,
-          targetUid: request.uid,
-          decision: 'approve',
-          plan: targetPlan,
-          utrNumber: request.utrNumber,
-        }),
-      });
-      await safeParseJsonResponse(res, '/api/payments/admin-verify');
-    } catch {
-      // Non-fatal; server also reads Firestore users/{uid} authoritatively
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, reqPath);
-  }
-}
-
-export async function adminRejectPaymentRequest(
-  request: PaymentVerificationRequest,
-  downgradeToFree = true,
-  adminNote = 'UTR rejected / reverted by Super Admin',
-  actorEmail = 'admin'
-): Promise<void> {
-  const reqPath = `paymentRequests/${request.id}`;
-  const freeSpec = PLAN_CATALOG.free;
-  try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'paymentRequests', request.id), {
-      status: 'rejected',
-      adminNote: adminNote.slice(0, 300),
-      updatedAt: serverTimestamp(),
-    });
-    if (downgradeToFree) {
-      batch.update(doc(db, 'users', request.uid), {
-        activePlan: 'free',
-        activeModel: freeSpec.modelId,
-        subscriptionStatus: 'free',
-        subscriptionExpiresAt: 0,
-        billingCycleStart: 0,
-        billingCycleEnd: 0,
-        lastSubscriptionPlan: request.currentPlan || 'free',
-        updatedAt: serverTimestamp(),
-      });
-    }
-    const histId = generateId('sub');
-    batch.set(doc(db, 'users', request.uid, 'subscriptionHistory', histId), {
-      uid: request.uid,
-      plan: downgradeToFree ? 'free' : request.requestedPlan,
-      previousPlan: request.currentPlan,
-      action: 'payment_rejected',
-      amountInr: Math.max(0, Math.round(request.amountInr)),
-      paymentRef: request.transactionRef.slice(0, 128),
-      utrNumber: request.utrNumber.slice(0, 64),
-      note: adminNote.slice(0, 300),
-      actorEmail: actorEmail.slice(0, 160),
-      expiresAt: 0,
-      createdAt: serverTimestamp(),
-    });
-    await batch.commit();
-
-    try {
-      const res = await fetchWithFirebaseAuth('/api/payments/admin-verify', {
-        method: 'POST',
-        body: JSON.stringify({
-          adminEmail: actorEmail,
-          targetUid: request.uid,
-          decision: 'reject',
-          utrNumber: request.utrNumber,
-        }),
-      });
-      await safeParseJsonResponse(res, '/api/payments/admin-verify');
-    } catch {
-      // Non-fatal
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, reqPath);
-  }
-}
 
 export function subscribeUserSubscriptionHistory(
   uid: string,
@@ -1884,7 +2122,8 @@ export function subscribeUserSubscriptionHistory(
             action: (data.action as SubscriptionHistoryAction) || 'activated',
             amountInr: Number(data.amountInr || 0),
             paymentRef: data.paymentRef ? String(data.paymentRef) : undefined,
-            utrNumber: data.utrNumber ? String(data.utrNumber) : undefined,
+            orderId: data.orderId ? String(data.orderId) : undefined,
+            paymentId: data.paymentId ? String(data.paymentId) : undefined,
             note: data.note ? String(data.note) : undefined,
             actorEmail: data.actorEmail ? String(data.actorEmail) : undefined,
             expiresAt:
@@ -2561,9 +2800,11 @@ export async function recordUserTokenUsage(
     ? Math.max(0, Number(usage.estimatedCostInr))
     : 0;
 
-  try {
+  const attemptRecord = async () => {
+    if (!auth.currentUser || auth.currentUser.uid !== uid) return;
     const todayKey = getTodayIstDateKey();
     await runTransaction(db, async (tx) => {
+      if (!auth.currentUser || auth.currentUser.uid !== uid) return;
       const snap = await tx.get(userRef);
       if (!snap.exists()) return;
       const data = snap.data() as Record<string, unknown>;
@@ -2591,10 +2832,10 @@ export async function recordUserTokenUsage(
           ? Math.max(0, data.estimatedTokenCostInr)
           : 0;
 
-      const nextPrompt = existingPrompt + addPrompt;
-      const nextCompletion = existingCompletion + addCompletion;
-      const nextTotal = Math.max(existingTotal + addTotal, nextPrompt + nextCompletion > 0 ? existingTotal : 0);
-      const nextDaily = existingDailyUsed + addTotal;
+      const nextPrompt = Math.max(existingPrompt, existingPrompt + addPrompt);
+      const nextCompletion = Math.max(existingCompletion, existingCompletion + addCompletion);
+      const nextTotal = Math.max(existingTotal, existingTotal + addTotal);
+      const nextDaily = Math.max(existingDailyUsed, existingDailyUsed + addTotal);
       const nextCost = Math.max(existingCost, Number((existingCost + addCost).toFixed(5)));
 
       tx.update(userRef, {
@@ -2607,8 +2848,29 @@ export async function recordUserTokenUsage(
         updatedAt: serverTimestamp(),
       });
     });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  };
+
+  try {
+    await attemptRecord();
+  } catch (firstError) {
+    if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+    if (isTransientFirestoreSyncError(firstError)) {
+      try {
+        await auth.currentUser.getIdToken(true);
+      } catch {
+        // Ignore token refresh failure before retry
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+      try {
+        await attemptRecord();
+        return;
+      } catch (retryError) {
+        if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+        handleFirestoreError(retryError, OperationType.UPDATE, path);
+      }
+    }
+    handleFirestoreError(firstError, OperationType.UPDATE, path);
   }
 }
 
@@ -2622,8 +2884,11 @@ export async function consumeWalletMessageCredit(
   }
   const path = `users/${uid}`;
   const userRef = doc(db, 'users', uid);
-  try {
+
+  const attemptConsume = async () => {
+    if (!auth.currentUser || auth.currentUser.uid !== uid) return;
     await runTransaction(db, async (tx) => {
+      if (!auth.currentUser || auth.currentUser.uid !== uid) return;
       const snap = await tx.get(userRef);
       if (!snap.exists()) return;
       const data = snap.data() as Record<string, unknown>;
@@ -2635,14 +2900,35 @@ export async function consumeWalletMessageCredit(
         typeof data.walletMessagesConsumed === 'number' && Number.isFinite(data.walletMessagesConsumed)
           ? Math.max(0, data.walletMessagesConsumed)
           : 0;
-      if (consumed >= credits) return;
+      if (consumed + 1 > credits) return;
       tx.update(userRef, {
         walletMessagesConsumed: consumed + 1,
         updatedAt: serverTimestamp(),
       });
     });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  };
+
+  try {
+    await attemptConsume();
+  } catch (firstError) {
+    if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+    if (isTransientFirestoreSyncError(firstError)) {
+      try {
+        await auth.currentUser.getIdToken(true);
+      } catch {
+        // Ignore token refresh failure before retry
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+      try {
+        await attemptConsume();
+        return;
+      } catch (retryError) {
+        if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+        handleFirestoreError(retryError, OperationType.UPDATE, path);
+      }
+    }
+    handleFirestoreError(firstError, OperationType.UPDATE, path);
   }
 }
 
@@ -3450,6 +3736,1196 @@ export async function saveEncryptedClientKeyVaultBackup(
 ): Promise<void> {
   return saveEncryptedKeyVaultBackup(adminEmail, backup, 'clientVault');
 }
+
+// ============================================================================
+// Phase 1: Unified Activity, Travel & Payment History Ledger
+// ============================================================================
+
+const VALID_ACTIVITY_CATEGORIES: ReadonlySet<ActivityHistoryCategory> = new Set([
+  'travel_flight',
+  'travel_train',
+  'travel_cab',
+  'booking',
+  'payment',
+  'app_action',
+  'other',
+]);
+
+const VALID_ACTIVITY_STATUSES: ReadonlySet<ActivityHistoryStatus> = new Set([
+  'completed',
+  'scheduled',
+  'pending_approval',
+  'cancelled',
+]);
+
+const VALID_ACTIVITY_PAYMENT_METHODS: ReadonlySet<ActivityPaymentMethod> = new Set([
+  'UPI',
+  'Card',
+  'Wallet',
+  'Cash',
+  'N/A',
+]);
+
+function normalizeActivityCategory(val: unknown): ActivityHistoryCategory {
+  if (typeof val === 'string' && VALID_ACTIVITY_CATEGORIES.has(val as ActivityHistoryCategory)) {
+    return val as ActivityHistoryCategory;
+  }
+  return 'other';
+}
+
+function normalizeActivityStatus(val: unknown): ActivityHistoryStatus {
+  if (typeof val === 'string' && VALID_ACTIVITY_STATUSES.has(val as ActivityHistoryStatus)) {
+    return val as ActivityHistoryStatus;
+  }
+  return 'completed';
+}
+
+function normalizeActivityPaymentMethod(val: unknown): ActivityPaymentMethod | undefined {
+  if (typeof val === 'string' && VALID_ACTIVITY_PAYMENT_METHODS.has(val as ActivityPaymentMethod)) {
+    return val as ActivityPaymentMethod;
+  }
+  return undefined;
+}
+
+async function withFirestoreTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs = 4000,
+  timeoutMessage = 'Cloud Firestore request timed out. Please retry.'
+): Promise<T> {
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timerId = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timerId !== undefined) {
+      clearTimeout(timerId);
+    }
+  }
+}
+
+export function subscribeActivityHistory(
+  uid: string,
+  onData: (entries: ActivityHistoryEntry[]) => void,
+  onError?: (message: string) => void,
+  onReady?: () => void
+): Unsubscribe {
+  const path = `users/${uid}/activityHistory`;
+  let settled = false;
+  const loadGuardTimer = setTimeout(() => {
+    if (!settled) {
+      settled = true;
+      onReady?.();
+      onError?.('History sync took longer than expected. Tap Retry if records look incomplete.');
+    }
+  }, 4200);
+
+  const q = query(
+    collection(db, 'users', uid, 'activityHistory'),
+    where('uid', '==', uid),
+    orderBy('createdAt', 'desc'),
+    limit(120)
+  );
+
+  const unsub = onSnapshot(
+    q,
+    (snap) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(loadGuardTimer);
+        onReady?.();
+      }
+      const items: ActivityHistoryEntry[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          uid: String(data.uid || uid),
+          title: String(data.title || 'Activity'),
+          category: normalizeActivityCategory(data.category),
+          appName: String(data.appName || 'System'),
+          destinationOrRoute: data.destinationOrRoute
+            ? String(data.destinationOrRoute)
+            : undefined,
+          status: normalizeActivityStatus(data.status),
+          amountInr: Math.max(0, Number(data.amountInr || 0)),
+          paymentMethod: normalizeActivityPaymentMethod(data.paymentMethod),
+          notes: data.notes ? String(data.notes) : undefined,
+          metaSummary: data.metaSummary ? String(data.metaSummary) : undefined,
+          hisabEntryId: data.hisabEntryId ? String(data.hisabEntryId) : undefined,
+          createdAt: toMillis(data.createdAt),
+          updatedAt: toMillis(data.updatedAt),
+        };
+      });
+      onData(items);
+    },
+    (error) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(loadGuardTimer);
+        onReady?.();
+      }
+      if (!auth.currentUser) {
+        onData([]);
+        return;
+      }
+      const msg = error instanceof Error ? error.message : String(error);
+      console.error(`Firestore listener LIST error (${path}):`, msg);
+      onError?.('Unable to load activity history right now.');
+    }
+  );
+
+  return () => {
+    clearTimeout(loadGuardTimer);
+    unsub();
+  };
+}
+
+function mapActivityCategoryToHisabLabel(category: ActivityHistoryCategory): string {
+  switch (category) {
+    case 'travel_flight':
+      return 'Flight & Travel';
+    case 'travel_train':
+      return 'Train & Travel';
+    case 'travel_cab':
+      return 'Cab & Commute';
+    case 'booking':
+      return 'Bookings';
+    case 'payment':
+      return 'Payments & Bills';
+    case 'app_action':
+      return 'App Automation';
+    default:
+      return 'Daily Spend';
+  }
+}
+
+export async function addActivityHistoryEntry(
+  uid: string,
+  input: ActivityHistoryInput,
+  options?: { syncToHisab?: boolean }
+): Promise<string> {
+  const activityId = generateId('act');
+  const path = `users/${uid}/activityHistory/${activityId}`;
+  const cleanTitle = (input.title || 'Activity').trim().slice(0, 160) || 'Activity';
+  const cleanCategory = normalizeActivityCategory(input.category);
+  const cleanAppName = (input.appName || 'System').trim().slice(0, 64) || 'System';
+  const cleanStatus = normalizeActivityStatus(input.status || 'completed');
+  const rawAmount = Number(input.amountInr ?? 0);
+  const cleanAmount = Number.isFinite(rawAmount)
+    ? Math.min(100_000_000, Math.max(0, Math.round(rawAmount * 100) / 100))
+    : 0;
+  const cleanRoute = (input.destinationOrRoute || '').trim().slice(0, 160);
+  const cleanNotes = (input.notes || '').trim().slice(0, 600);
+  const cleanMeta = (input.metaSummary || '').trim().slice(0, 300);
+  const cleanMethod = normalizeActivityPaymentMethod(input.paymentMethod);
+
+  const shouldSyncHisab = Boolean(options?.syncToHisab) && cleanAmount > 0;
+  const hisabId = shouldSyncHisab ? generateId('hsb') : undefined;
+
+  const payload: Record<string, unknown> = {
+    uid,
+    title: cleanTitle,
+    category: cleanCategory,
+    appName: cleanAppName,
+    status: cleanStatus,
+    amountInr: cleanAmount,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (cleanRoute) payload.destinationOrRoute = cleanRoute;
+  if (cleanMethod) payload.paymentMethod = cleanMethod;
+  if (cleanNotes) payload.notes = cleanNotes;
+  if (cleanMeta) payload.metaSummary = cleanMeta;
+  if (hisabId) payload.hisabEntryId = hisabId;
+
+  try {
+    if (hisabId) {
+      const batch = writeBatch(db);
+      const hisabTitle = cleanRoute
+        ? `${cleanTitle} (${cleanRoute})`.slice(0, 160)
+        : `${cleanAppName}: ${cleanTitle}`.slice(0, 160);
+      batch.set(doc(db, 'users', uid, 'hisab', hisabId), {
+        uid,
+        title: hisabTitle,
+        amount: cleanAmount,
+        type: 'expense',
+        category: mapActivityCategoryToHisabLabel(cleanCategory).slice(0, 64),
+        createdAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'users', uid, 'activityHistory', activityId), payload);
+      await withFirestoreTimeout(
+        batch.commit(),
+        4500,
+        'Saving activity and Hisab entry timed out. Please retry.'
+      );
+    } else {
+      await withFirestoreTimeout(
+        setDoc(doc(db, 'users', uid, 'activityHistory', activityId), payload),
+        4000,
+        'Saving activity entry timed out. Please retry.'
+      );
+    }
+    return activityId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function logActivityHistorySilently(
+  uid: string,
+  input: ActivityHistoryInput,
+  options?: { syncToHisab?: boolean }
+): Promise<string | null> {
+  if (!uid || auth.currentUser?.uid !== uid) return null;
+  try {
+    return await addActivityHistoryEntry(uid, input, options);
+  } catch (err) {
+    console.warn('[ActivityHistory] Non-blocking auto-log skipped:', err);
+    return null;
+  }
+}
+
+export async function updateActivityHistoryEntry(
+  uid: string,
+  activityId: string,
+  updates: Partial<ActivityHistoryInput & { status: ActivityHistoryStatus }>
+): Promise<void> {
+  const path = `users/${uid}/activityHistory/${activityId}`;
+  const patch: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+
+  if (updates.title !== undefined) {
+    const t = updates.title.trim().slice(0, 160);
+    if (t) patch.title = t;
+  }
+  if (updates.category !== undefined) {
+    patch.category = normalizeActivityCategory(updates.category);
+  }
+  if (updates.appName !== undefined) {
+    const a = updates.appName.trim().slice(0, 64);
+    if (a) patch.appName = a;
+  }
+  if (updates.destinationOrRoute !== undefined) {
+    patch.destinationOrRoute = updates.destinationOrRoute.trim().slice(0, 160);
+  }
+  if (updates.status !== undefined) {
+    patch.status = normalizeActivityStatus(updates.status);
+  }
+  if (updates.amountInr !== undefined) {
+    const raw = Number(updates.amountInr);
+    patch.amountInr = Number.isFinite(raw)
+      ? Math.min(100_000_000, Math.max(0, Math.round(raw * 100) / 100))
+      : 0;
+  }
+  if (updates.paymentMethod !== undefined) {
+    const m = normalizeActivityPaymentMethod(updates.paymentMethod);
+    if (m) patch.paymentMethod = m;
+  }
+  if (updates.notes !== undefined) {
+    patch.notes = updates.notes.trim().slice(0, 600);
+  }
+  if (updates.metaSummary !== undefined) {
+    patch.metaSummary = updates.metaSummary.trim().slice(0, 300);
+  }
+
+  try {
+    await withFirestoreTimeout(
+      updateDoc(doc(db, 'users', uid, 'activityHistory', activityId), patch),
+      4000,
+      'Updating activity entry timed out. Please retry.'
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteActivityHistoryEntry(
+  uid: string,
+  activityId: string
+): Promise<void> {
+  const path = `users/${uid}/activityHistory/${activityId}`;
+  try {
+    await withFirestoreTimeout(
+      deleteDoc(doc(db, 'users', uid, 'activityHistory', activityId)),
+      4000,
+      'Deleting activity entry timed out. Please retry.'
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ---------- Phase 2: 58-App Smart Booking & Scheduled Tasks Queue ----------
+
+function normalizeScheduledTaskType(raw: unknown): ScheduledTaskType {
+  if (
+    raw === 'flight' ||
+    raw === 'train' ||
+    raw === 'cab' ||
+    raw === 'hotel' ||
+    raw === 'food' ||
+    raw === 'other_booking' ||
+    raw === 'general_action'
+  ) {
+    return raw;
+  }
+  return 'general_action';
+}
+
+function normalizeScheduledExecutionMode(raw: unknown): ScheduledTaskExecutionMode {
+  return raw === 'scheduled' ? 'scheduled' : 'immediate';
+}
+
+function normalizeScheduledTaskStatus(raw: unknown): ScheduledTaskStatus {
+  if (
+    raw === 'scheduled' ||
+    raw === 'ready_for_approval' ||
+    raw === 'approved_executing' ||
+    raw === 'executed' ||
+    raw === 'cancelled'
+  ) {
+    return raw;
+  }
+  return 'scheduled';
+}
+
+function mapTaskTypeToActivityCategory(taskType: ScheduledTaskType): ActivityHistoryCategory {
+  switch (taskType) {
+    case 'flight':
+      return 'travel_flight';
+    case 'train':
+      return 'travel_train';
+    case 'cab':
+      return 'travel_cab';
+    case 'hotel':
+    case 'food':
+    case 'other_booking':
+      return 'booking';
+    default:
+      return 'app_action';
+  }
+}
+
+function mapTaskStatusToActivityStatus(status: ScheduledTaskStatus): ActivityHistoryStatus {
+  switch (status) {
+    case 'executed':
+      return 'completed';
+    case 'cancelled':
+      return 'cancelled';
+    case 'ready_for_approval':
+    case 'approved_executing':
+      return 'pending_approval';
+    default:
+      return 'scheduled';
+  }
+}
+
+export function subscribeScheduledTasks(
+  uid: string,
+  onData: (tasks: ScheduledTask[]) => void,
+  onError?: (message: string) => void,
+  onReady?: () => void
+): Unsubscribe {
+  const path = `users/${uid}/scheduledTasks`;
+  let settled = false;
+  const loadGuardTimer = setTimeout(() => {
+    if (!settled) {
+      settled = true;
+      onReady?.();
+      onError?.('Scheduled queue sync took longer than expected. Tap Retry if needed.');
+    }
+  }, 4200);
+
+  const q = query(
+    collection(db, 'users', uid, 'scheduledTasks'),
+    where('uid', '==', uid),
+    orderBy('scheduledAt', 'asc'),
+    limit(80)
+  );
+
+  const unsub = onSnapshot(
+    q,
+    (snap) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(loadGuardTimer);
+        onReady?.();
+      }
+      const items: ScheduledTask[] = snap.docs.map((d) => {
+        const data = d.data();
+        const rawApp = String(data.targetApp || 'Chrome');
+        const safeApp = (ALL_TARGET_APPS.includes(rawApp as TargetApp) ? rawApp : 'Chrome') as TargetApp;
+        return {
+          id: d.id,
+          uid: String(data.uid || uid),
+          planGroupId: String(data.planGroupId || d.id),
+          originalCommand: String(data.originalCommand || data.title || ''),
+          taskType: normalizeScheduledTaskType(data.taskType),
+          targetApp: safeApp,
+          title: String(data.title || 'Scheduled Action'),
+          origin: typeof data.origin === 'string' && data.origin.trim() ? data.origin.trim() : undefined,
+          destination:
+            typeof data.destination === 'string' && data.destination.trim()
+              ? data.destination.trim()
+              : undefined,
+          routeOrTour:
+            typeof data.routeOrTour === 'string' && data.routeOrTour.trim()
+              ? data.routeOrTour.trim()
+              : undefined,
+          scheduledAt: Math.max(0, Number(data.scheduledAt || 0)),
+          scheduleLabel: String(data.scheduleLabel || 'Scheduled'),
+          executionMode: normalizeScheduledExecutionMode(data.executionMode),
+          status: normalizeScheduledTaskStatus(data.status),
+          estimatedAmountInr: Math.max(0, Number(data.estimatedAmountInr || 0)),
+          automationSummary:
+            typeof data.automationSummary === 'string' && data.automationSummary.trim()
+              ? data.automationSummary.trim()
+              : undefined,
+          activityHistoryId:
+            typeof data.activityHistoryId === 'string' && data.activityHistoryId.trim()
+              ? data.activityHistoryId.trim()
+              : undefined,
+          hisabEntryId:
+            typeof data.hisabEntryId === 'string' && data.hisabEntryId.trim()
+              ? data.hisabEntryId.trim()
+              : undefined,
+          createdAt: toMillis(data.createdAt),
+          updatedAt: toMillis(data.updatedAt),
+        };
+      });
+      onData(items);
+    },
+    (error) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(loadGuardTimer);
+        onReady?.();
+      }
+      if (!auth.currentUser) {
+        onData([]);
+        return;
+      }
+      const msg = error instanceof Error ? error.message : String(error);
+      console.error(`Firestore listener LIST error (${path}):`, msg);
+      onError?.('Unable to load scheduled bookings right now.');
+    }
+  );
+
+  return () => {
+    clearTimeout(loadGuardTimer);
+    unsub();
+  };
+}
+
+export async function createScheduledTasksBatch(
+  uid: string,
+  planGroupId: string,
+  originalCommand: string,
+  tasks: ScheduledTaskInput[]
+): Promise<Array<{ taskId: string; activityHistoryId: string }>> {
+  if (!tasks.length) return [];
+  const cleanGroupId = (planGroupId || generateId('plan')).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const cleanOriginal = (originalCommand || 'Smart Booking Task').trim().slice(0, 400) || 'Smart Booking Task';
+  const batch = writeBatch(db);
+  const createdRefs: Array<{ taskId: string; activityHistoryId: string }> = [];
+
+  for (const input of tasks.slice(0, 10)) {
+    const taskId = generateId('stask');
+    const activityId = generateId('act');
+    const cleanTaskType = normalizeScheduledTaskType(input.taskType);
+    const cleanMode = normalizeScheduledExecutionMode(input.executionMode);
+    const initialStatus: ScheduledTaskStatus =
+      cleanMode === 'immediate' || input.status === 'ready_for_approval'
+        ? 'ready_for_approval'
+        : 'scheduled';
+    const cleanApp = String(input.targetApp || 'Chrome').trim().slice(0, 64) || 'Chrome';
+    const cleanTitle = (input.title || `${cleanApp} Booking`).trim().slice(0, 160) || `${cleanApp} Booking`;
+    const cleanOrigin = (input.origin || '').trim().slice(0, 120);
+    const cleanDest = (input.destination || '').trim().slice(0, 160);
+    const cleanTour = (input.routeOrTour || '').trim().slice(0, 160);
+    const cleanSchedLabel = (input.scheduleLabel || 'Scheduled').trim().slice(0, 120) || 'Scheduled';
+    const rawEst = Number(input.estimatedAmountInr ?? 0);
+    const cleanEst = Number.isFinite(rawEst)
+      ? Math.min(100_000_000, Math.max(0, Math.round(rawEst * 100) / 100))
+      : 0;
+    const cleanSummary = (input.automationSummary || '').trim().slice(0, 500);
+    const safeSchedAt = Number.isFinite(Number(input.scheduledAt))
+      ? Math.max(0, Math.round(Number(input.scheduledAt)))
+      : Date.now();
+
+    const routeSummary =
+      cleanOrigin && cleanDest
+        ? `${cleanOrigin} -> ${cleanDest}`
+        : cleanDest || cleanTour || '';
+
+    const taskDoc: Record<string, unknown> = {
+      uid,
+      planGroupId: cleanGroupId,
+      originalCommand: cleanOriginal,
+      taskType: cleanTaskType,
+      targetApp: cleanApp,
+      title: cleanTitle,
+      scheduledAt: safeSchedAt,
+      scheduleLabel: cleanSchedLabel,
+      executionMode: cleanMode,
+      status: initialStatus,
+      estimatedAmountInr: cleanEst,
+      activityHistoryId: activityId,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (cleanOrigin) taskDoc.origin = cleanOrigin;
+    if (cleanDest) taskDoc.destination = cleanDest;
+    if (cleanTour) taskDoc.routeOrTour = cleanTour;
+    if (cleanSummary) taskDoc.automationSummary = cleanSummary;
+
+    const actDoc: Record<string, unknown> = {
+      uid,
+      title: cleanTitle,
+      category: mapTaskTypeToActivityCategory(cleanTaskType),
+      appName: cleanApp,
+      status: mapTaskStatusToActivityStatus(initialStatus),
+      amountInr: cleanEst,
+      paymentMethod: 'N/A',
+      notes: cleanSummary || cleanOriginal,
+      metaSummary: `Schedule: ${cleanSchedLabel}`.slice(0, 300),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (routeSummary) {
+      actDoc.destinationOrRoute = routeSummary.slice(0, 160);
+    }
+
+    batch.set(doc(db, 'users', uid, 'scheduledTasks', taskId), taskDoc);
+    batch.set(doc(db, 'users', uid, 'activityHistory', activityId), actDoc);
+    createdRefs.push({ taskId, activityHistoryId: activityId });
+  }
+
+  const path = `users/${uid}/scheduledTasks`;
+  try {
+    await withFirestoreTimeout(
+      batch.commit(),
+      4500,
+      'Queuing scheduled tasks timed out. Please retry.'
+    );
+    return createdRefs;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateScheduledTask(
+  uid: string,
+  taskId: string,
+  updates: Partial<{
+    taskType: ScheduledTaskType;
+    targetApp: TargetApp;
+    title: string;
+    origin: string;
+    destination: string;
+    routeOrTour: string;
+    scheduledAt: number;
+    scheduleLabel: string;
+    executionMode: ScheduledTaskExecutionMode;
+    status: ScheduledTaskStatus;
+    estimatedAmountInr: number;
+    automationSummary: string;
+    activityHistoryId: string;
+  }>,
+  linkedActivityHistoryId?: string
+): Promise<void> {
+  const path = `users/${uid}/scheduledTasks/${taskId}`;
+  const patch: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+
+  if (updates.taskType !== undefined) patch.taskType = normalizeScheduledTaskType(updates.taskType);
+  if (updates.targetApp !== undefined) {
+    const a = String(updates.targetApp).trim().slice(0, 64);
+    if (a) patch.targetApp = a;
+  }
+  if (updates.title !== undefined) {
+    const t = updates.title.trim().slice(0, 160);
+    if (t) patch.title = t;
+  }
+  if (updates.origin !== undefined) patch.origin = updates.origin.trim().slice(0, 120);
+  if (updates.destination !== undefined) patch.destination = updates.destination.trim().slice(0, 160);
+  if (updates.routeOrTour !== undefined) patch.routeOrTour = updates.routeOrTour.trim().slice(0, 160);
+  if (updates.scheduledAt !== undefined) {
+    const n = Number(updates.scheduledAt);
+    if (Number.isFinite(n) && n >= 0) patch.scheduledAt = Math.round(n);
+  }
+  if (updates.scheduleLabel !== undefined) {
+    const s = updates.scheduleLabel.trim().slice(0, 120);
+    if (s) patch.scheduleLabel = s;
+  }
+  if (updates.executionMode !== undefined) {
+    patch.executionMode = normalizeScheduledExecutionMode(updates.executionMode);
+  }
+  if (updates.status !== undefined) {
+    patch.status = normalizeScheduledTaskStatus(updates.status);
+  }
+  if (updates.estimatedAmountInr !== undefined) {
+    const raw = Number(updates.estimatedAmountInr);
+    patch.estimatedAmountInr = Number.isFinite(raw)
+      ? Math.min(100_000_000, Math.max(0, Math.round(raw * 100) / 100))
+      : 0;
+  }
+  if (updates.automationSummary !== undefined) {
+    patch.automationSummary = updates.automationSummary.trim().slice(0, 500);
+  }
+
+  try {
+    const activityId = updates.activityHistoryId || linkedActivityHistoryId;
+    if (activityId) {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'users', uid, 'scheduledTasks', taskId), patch);
+
+      const actPatch: Record<string, unknown> = {
+        updatedAt: serverTimestamp(),
+      };
+      if (updates.title !== undefined && updates.title.trim()) {
+        actPatch.title = updates.title.trim().slice(0, 160);
+      }
+      if (updates.targetApp !== undefined && String(updates.targetApp).trim()) {
+        actPatch.appName = String(updates.targetApp).trim().slice(0, 64);
+      }
+      if (updates.taskType !== undefined) {
+        actPatch.category = mapTaskTypeToActivityCategory(updates.taskType);
+      }
+      if (updates.status !== undefined) {
+        actPatch.status = mapTaskStatusToActivityStatus(updates.status);
+      }
+      if (updates.estimatedAmountInr !== undefined) {
+        actPatch.amountInr = patch.estimatedAmountInr;
+      }
+      if (updates.scheduleLabel !== undefined) {
+        actPatch.metaSummary = `Schedule: ${updates.scheduleLabel.trim()}`.slice(0, 300);
+      }
+      if (updates.origin !== undefined || updates.destination !== undefined) {
+        const routeStr = [updates.origin?.trim(), updates.destination?.trim()]
+          .filter(Boolean)
+          .join(' -> ')
+          .slice(0, 160);
+        if (routeStr) actPatch.destinationOrRoute = routeStr;
+      }
+
+      batch.update(doc(db, 'users', uid, 'activityHistory', activityId), actPatch);
+      await withFirestoreTimeout(
+        batch.commit(),
+        4500,
+        'Updating scheduled task timed out. Please retry.'
+      );
+    } else {
+      await withFirestoreTimeout(
+        updateDoc(doc(db, 'users', uid, 'scheduledTasks', taskId), patch),
+        4000,
+        'Updating scheduled task timed out. Please retry.'
+      );
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function markScheduledTaskExecutedWithSync(
+  uid: string,
+  task: ScheduledTask,
+  options?: {
+    finalAmountInr?: number;
+    paymentMethod?: ActivityPaymentMethod;
+    syncToHisab?: boolean;
+  }
+): Promise<void> {
+  const path = `users/${uid}/scheduledTasks/${task.id}`;
+  const rawAmt = Number(options?.finalAmountInr ?? task.estimatedAmountInr ?? 0);
+  const cleanAmount = Number.isFinite(rawAmt)
+    ? Math.min(100_000_000, Math.max(0, Math.round(rawAmt * 100) / 100))
+    : 0;
+  const cleanMethod = normalizeActivityPaymentMethod(options?.paymentMethod) || 'UPI';
+
+  // Strict duplicate guard: only create Auto-Hisab entry if task does not already have one
+  const shouldCreateHisab =
+    Boolean(options?.syncToHisab) && cleanAmount > 0 && !task.hisabEntryId;
+  const hisabId = shouldCreateHisab ? generateId('hsb') : task.hisabEntryId;
+
+  const routeStr =
+    task.origin && task.destination
+      ? `${task.origin} -> ${task.destination}`
+      : task.destination || task.routeOrTour || '';
+
+  const batch = writeBatch(db);
+  const taskPatch: Record<string, unknown> = {
+    status: 'executed',
+    estimatedAmountInr: cleanAmount,
+    updatedAt: serverTimestamp(),
+  };
+  if (hisabId) taskPatch.hisabEntryId = hisabId;
+  batch.update(doc(db, 'users', uid, 'scheduledTasks', task.id), taskPatch);
+
+  if (task.activityHistoryId) {
+    const actPatch: Record<string, unknown> = {
+      status: 'completed',
+      amountInr: cleanAmount,
+      paymentMethod: cleanAmount > 0 ? cleanMethod : 'N/A',
+      metaSummary: `Approved & launched ${task.targetApp} (${task.scheduleLabel})`.slice(0, 300),
+      updatedAt: serverTimestamp(),
+    };
+    if (hisabId) actPatch.hisabEntryId = hisabId;
+    batch.update(doc(db, 'users', uid, 'activityHistory', task.activityHistoryId), actPatch);
+  } else {
+    const newActId = generateId('act');
+    const actDoc: Record<string, unknown> = {
+      uid,
+      title: task.title.slice(0, 160),
+      category: mapTaskTypeToActivityCategory(task.taskType),
+      appName: task.targetApp.slice(0, 64),
+      status: 'completed',
+      amountInr: cleanAmount,
+      paymentMethod: cleanAmount > 0 ? cleanMethod : 'N/A',
+      notes: task.automationSummary || task.originalCommand,
+      metaSummary: `Approved & launched ${task.targetApp}`.slice(0, 300),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (routeStr) actDoc.destinationOrRoute = routeStr.slice(0, 160);
+    if (hisabId) actDoc.hisabEntryId = hisabId;
+    batch.set(doc(db, 'users', uid, 'activityHistory', newActId), actDoc);
+    taskPatch.activityHistoryId = newActId;
+    batch.update(doc(db, 'users', uid, 'scheduledTasks', task.id), {
+      activityHistoryId: newActId,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  if (shouldCreateHisab && hisabId) {
+    const hisabTitle = routeStr
+      ? `${task.title} (${routeStr})`.slice(0, 160)
+      : `${task.targetApp}: ${task.title}`.slice(0, 160);
+    batch.set(doc(db, 'users', uid, 'hisab', hisabId), {
+      uid,
+      title: hisabTitle,
+      amount: cleanAmount,
+      type: 'expense',
+      category: mapActivityCategoryToHisabLabel(
+        mapTaskTypeToActivityCategory(task.taskType)
+      ).slice(0, 64),
+      createdAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await withFirestoreTimeout(
+      batch.commit(),
+      4500,
+      'Saving execution confirmation timed out. Please retry.'
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteScheduledTask(uid: string, taskId: string): Promise<void> {
+  const path = `users/${uid}/scheduledTasks/${taskId}`;
+  try {
+    await withFirestoreTimeout(
+      deleteDoc(doc(db, 'users', uid, 'scheduledTasks', taskId)),
+      4000,
+      'Deleting scheduled task timed out. Please retry.'
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ==================== PHASE 5: AUTONOMOUS APP BUILDER PIPELINES ====================
+
+function normalizeBuilderPlatform(val: unknown): AppBuilderPlatform {
+  if (val === 'Lovable' || val === 'Replit' || val === 'Bolt' || val === 'Custom') {
+    return val;
+  }
+  return 'Lovable';
+}
+
+function normalizeTargetPlatform(
+  val: unknown
+): AppBuildPipeline['targetPlatform'] {
+  if (val === 'Web App' || val === 'Android APK' || val === 'Web + Android APK') {
+    return val;
+  }
+  return 'Web + Android APK';
+}
+
+function normalizeBuilderStage(val: unknown): AppBuilderStage {
+  if (
+    val === 'spec_approval' ||
+    val === 'building_in_platform' ||
+    val === 'ready_for_github_push' ||
+    val === 'pushing_to_github' ||
+    val === 'ready_for_apk_build' ||
+    val === 'building_apk' ||
+    val === 'completed' ||
+    val === 'cancelled'
+  ) {
+    return val;
+  }
+  return 'spec_approval';
+}
+
+export function subscribeAppBuildPipelines(
+  uid: string,
+  onData: (pipelines: AppBuildPipeline[]) => void,
+  onError?: (message: string) => void,
+  onReady?: () => void
+): Unsubscribe {
+  const path = `users/${uid}/appBuildPipelines`;
+  let settled = false;
+  const loadGuardTimer = setTimeout(() => {
+    if (!settled) {
+      settled = true;
+      onReady?.();
+    }
+  }, 4200);
+
+  const q = query(
+    collection(db, 'users', uid, 'appBuildPipelines'),
+    where('uid', '==', uid),
+    limit(50)
+  );
+
+  const unsub = onSnapshot(
+    q,
+    (snap) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(loadGuardTimer);
+        onReady?.();
+      }
+      const items: AppBuildPipeline[] = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: d.id,
+          uid: String(data.uid || uid),
+          projectName: String(data.projectName || 'Custom App'),
+          builderPlatform: normalizeBuilderPlatform(data.builderPlatform),
+          targetPlatform: normalizeTargetPlatform(data.targetPlatform),
+          appPromptSpec: String(data.appPromptSpec || ''),
+          repoFullName: String(data.repoFullName || ''),
+          branchName: String(data.branchName || 'main'),
+          commitMessage: String(data.commitMessage || ''),
+          workflowName: String(data.workflowName || 'build-android-apk.yml'),
+          stage: normalizeBuilderStage(data.stage),
+          specApprovedAt:
+            typeof data.specApprovedAt === 'number' ? data.specApprovedAt : undefined,
+          githubPushApprovedAt:
+            typeof data.githubPushApprovedAt === 'number'
+              ? data.githubPushApprovedAt
+              : undefined,
+          apkBuildApprovedAt:
+            typeof data.apkBuildApprovedAt === 'number'
+              ? data.apkBuildApprovedAt
+              : undefined,
+          commitSha:
+            typeof data.commitSha === 'string' && data.commitSha ? data.commitSha : undefined,
+          commitUrl:
+            typeof data.commitUrl === 'string' && data.commitUrl ? data.commitUrl : undefined,
+          workflowRunId:
+            typeof data.workflowRunId === 'number' ? data.workflowRunId : undefined,
+          workflowRunUrl:
+            typeof data.workflowRunUrl === 'string' && data.workflowRunUrl
+              ? data.workflowRunUrl
+              : undefined,
+          workflowRunStatus:
+            typeof data.workflowRunStatus === 'string' && data.workflowRunStatus
+              ? data.workflowRunStatus
+              : undefined,
+          workflowConclusion:
+            typeof data.workflowConclusion === 'string' && data.workflowConclusion
+              ? data.workflowConclusion
+              : undefined,
+          apkArtifactUrl:
+            typeof data.apkArtifactUrl === 'string' && data.apkArtifactUrl
+              ? data.apkArtifactUrl
+              : undefined,
+          liveOnlineUrl:
+            typeof data.liveOnlineUrl === 'string' && data.liveOnlineUrl
+              ? data.liveOnlineUrl
+              : undefined,
+          lastError:
+            typeof data.lastError === 'string' && data.lastError ? data.lastError : undefined,
+          activityHistoryId:
+            typeof data.activityHistoryId === 'string' && data.activityHistoryId
+              ? data.activityHistoryId
+              : undefined,
+          createdAt: toMillis(data.createdAt),
+          updatedAt: toMillis(data.updatedAt),
+        };
+      });
+      items.sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+      onData(items);
+    },
+    (error) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(loadGuardTimer);
+        onReady?.();
+      }
+      if (!auth.currentUser) {
+        onData([]);
+        return;
+      }
+      const msg = error instanceof Error ? error.message : String(error);
+      console.error(`Firestore listener LIST error (${path}):`, msg);
+      onError?.('App Builder pipelines लोड करने में समस्या आई।');
+    }
+  );
+
+  return () => {
+    clearTimeout(loadGuardTimer);
+    unsub();
+  };
+}
+
+export async function createAppBuildPipeline(
+  uid: string,
+  input: AppBuildPipelineInput
+): Promise<{ pipelineId: string; activityHistoryId: string }> {
+  const pipelineId = generateId('apppipe');
+  const activityHistoryId = generateId('act');
+
+  const cleanProject =
+    (input.projectName || 'Smart Custom App').trim().slice(0, 120) || 'Smart Custom App';
+  const cleanBuilder = normalizeBuilderPlatform(input.builderPlatform);
+  const cleanTarget = normalizeTargetPlatform(input.targetPlatform);
+  const cleanPrompt =
+    (input.appPromptSpec || `Build ${cleanProject}`).trim().slice(0, 4000) ||
+    `Build ${cleanProject}`;
+  const cleanRepo =
+    (input.repoFullName || 'owner/my-app-repo').trim().slice(0, 160) || 'owner/my-app-repo';
+  const cleanBranch = (input.branchName || 'main').trim().slice(0, 80) || 'main';
+  const cleanCommitMsg =
+    (input.commitMessage || `feat: initial ${cleanProject} spec`).trim().slice(0, 200) ||
+    `feat: initial ${cleanProject} spec`;
+  const cleanWorkflow =
+    (input.workflowName || 'build-android-apk.yml').trim().slice(0, 120) ||
+    'build-android-apk.yml';
+
+  const pipelineDoc: Record<string, unknown> = {
+    uid,
+    projectName: cleanProject,
+    builderPlatform: cleanBuilder,
+    targetPlatform: cleanTarget,
+    appPromptSpec: cleanPrompt,
+    repoFullName: cleanRepo,
+    branchName: cleanBranch,
+    commitMessage: cleanCommitMsg,
+    workflowName: cleanWorkflow,
+    stage: 'spec_approval' as AppBuilderStage,
+    activityHistoryId,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (input.liveOnlineUrl && input.liveOnlineUrl.trim()) {
+    pipelineDoc.liveOnlineUrl = input.liveOnlineUrl.trim().slice(0, 500);
+  }
+
+  const activityDoc: Record<string, unknown> = {
+    uid,
+    title: `App Builder: ${cleanProject}`.slice(0, 160),
+    category: 'app_action',
+    appName: cleanBuilder.slice(0, 64),
+    destinationOrRoute: cleanRepo.slice(0, 160),
+    status: 'pending_approval',
+    amountInr: 0,
+    paymentMethod: 'N/A',
+    notes: cleanPrompt.slice(0, 580),
+    metaSummary: `Stage 1 Spec Approval · ${cleanTarget}`.slice(0, 300),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'users', uid, 'appBuildPipelines', pipelineId), pipelineDoc);
+  batch.set(doc(db, 'users', uid, 'activityHistory', activityHistoryId), activityDoc);
+
+  const path = `users/${uid}/appBuildPipelines/${pipelineId}`;
+  try {
+    await withFirestoreTimeout(
+      batch.commit(),
+      4200,
+      'Creating App Builder pipeline timed out. Please retry.'
+    );
+    return { pipelineId, activityHistoryId };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateAppBuildPipeline(
+  uid: string,
+  pipelineId: string,
+  updates: Partial<{
+    projectName: string;
+    builderPlatform: AppBuilderPlatform;
+    targetPlatform: AppBuildPipeline['targetPlatform'];
+    appPromptSpec: string;
+    repoFullName: string;
+    branchName: string;
+    commitMessage: string;
+    workflowName: string;
+    stage: AppBuilderStage;
+    specApprovedAt: number;
+    githubPushApprovedAt: number;
+    apkBuildApprovedAt: number;
+    commitSha: string;
+    commitUrl: string;
+    workflowRunId: number;
+    workflowRunUrl: string;
+    workflowRunStatus: string;
+    workflowConclusion: string;
+    apkArtifactUrl: string;
+    liveOnlineUrl: string;
+    lastError: string;
+    activityHistoryId: string;
+  }>,
+  activitySync?: {
+    activityHistoryId?: string;
+    status?: 'completed' | 'scheduled' | 'pending_approval' | 'cancelled';
+    metaSummary?: string;
+    destinationOrRoute?: string;
+  }
+): Promise<void> {
+  const path = `users/${uid}/appBuildPipelines/${pipelineId}`;
+  const patch: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+
+  if (typeof updates.projectName === 'string' && updates.projectName.trim()) {
+    patch.projectName = updates.projectName.trim().slice(0, 120);
+  }
+  if (updates.builderPlatform !== undefined) {
+    patch.builderPlatform = normalizeBuilderPlatform(updates.builderPlatform);
+  }
+  if (updates.targetPlatform !== undefined) {
+    patch.targetPlatform = normalizeTargetPlatform(updates.targetPlatform);
+  }
+  if (typeof updates.appPromptSpec === 'string' && updates.appPromptSpec.trim()) {
+    patch.appPromptSpec = updates.appPromptSpec.trim().slice(0, 4000);
+  }
+  if (typeof updates.repoFullName === 'string' && updates.repoFullName.trim()) {
+    patch.repoFullName = updates.repoFullName.trim().slice(0, 160);
+  }
+  if (typeof updates.branchName === 'string' && updates.branchName.trim()) {
+    patch.branchName = updates.branchName.trim().slice(0, 80);
+  }
+  if (typeof updates.commitMessage === 'string' && updates.commitMessage.trim()) {
+    patch.commitMessage = updates.commitMessage.trim().slice(0, 200);
+  }
+  if (typeof updates.workflowName === 'string' && updates.workflowName.trim()) {
+    patch.workflowName = updates.workflowName.trim().slice(0, 120);
+  }
+  if (updates.stage !== undefined) {
+    patch.stage = normalizeBuilderStage(updates.stage);
+  }
+  if (typeof updates.specApprovedAt === 'number' && updates.specApprovedAt >= 0) {
+    patch.specApprovedAt = Math.round(updates.specApprovedAt);
+  }
+  if (
+    typeof updates.githubPushApprovedAt === 'number' &&
+    updates.githubPushApprovedAt >= 0
+  ) {
+    patch.githubPushApprovedAt = Math.round(updates.githubPushApprovedAt);
+  }
+  if (
+    typeof updates.apkBuildApprovedAt === 'number' &&
+    updates.apkBuildApprovedAt >= 0
+  ) {
+    patch.apkBuildApprovedAt = Math.round(updates.apkBuildApprovedAt);
+  }
+  if (typeof updates.commitSha === 'string') {
+    patch.commitSha = updates.commitSha.trim().slice(0, 80);
+  }
+  if (typeof updates.commitUrl === 'string') {
+    patch.commitUrl = updates.commitUrl.trim().slice(0, 500);
+  }
+  if (typeof updates.workflowRunId === 'number' && updates.workflowRunId >= 0) {
+    patch.workflowRunId = Math.round(updates.workflowRunId);
+  }
+  if (typeof updates.workflowRunUrl === 'string') {
+    patch.workflowRunUrl = updates.workflowRunUrl.trim().slice(0, 500);
+  }
+  if (typeof updates.workflowRunStatus === 'string') {
+    patch.workflowRunStatus = updates.workflowRunStatus.trim().slice(0, 40);
+  }
+  if (typeof updates.workflowConclusion === 'string') {
+    patch.workflowConclusion = updates.workflowConclusion.trim().slice(0, 40);
+  }
+  if (typeof updates.apkArtifactUrl === 'string') {
+    patch.apkArtifactUrl = updates.apkArtifactUrl.trim().slice(0, 500);
+  }
+  if (typeof updates.liveOnlineUrl === 'string') {
+    patch.liveOnlineUrl = updates.liveOnlineUrl.trim().slice(0, 500);
+  }
+  if (typeof updates.lastError === 'string') {
+    patch.lastError = updates.lastError.trim().slice(0, 400);
+  }
+  if (typeof updates.activityHistoryId === 'string' && updates.activityHistoryId.trim()) {
+    patch.activityHistoryId = updates.activityHistoryId.trim().slice(0, 128);
+  }
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'users', uid, 'appBuildPipelines', pipelineId), patch);
+
+  if (activitySync?.activityHistoryId) {
+    const actPatch: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (activitySync.status) actPatch.status = activitySync.status;
+    if (activitySync.metaSummary) {
+      actPatch.metaSummary = activitySync.metaSummary.trim().slice(0, 300);
+    }
+    if (activitySync.destinationOrRoute) {
+      actPatch.destinationOrRoute = activitySync.destinationOrRoute.trim().slice(0, 160);
+    }
+    batch.update(
+      doc(db, 'users', uid, 'activityHistory', activitySync.activityHistoryId),
+      actPatch
+    );
+  }
+
+  try {
+    await withFirestoreTimeout(
+      batch.commit(),
+      4200,
+      'Updating App Builder pipeline timed out. Please retry.'
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteAppBuildPipeline(
+  uid: string,
+  pipelineId: string
+): Promise<void> {
+  const path = `users/${uid}/appBuildPipelines/${pipelineId}`;
+  try {
+    await withFirestoreTimeout(
+      deleteDoc(doc(db, 'users', uid, 'appBuildPipelines', pipelineId)),
+      4000,
+      'Deleting App Builder pipeline timed out. Please retry.'
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+
 
 
 

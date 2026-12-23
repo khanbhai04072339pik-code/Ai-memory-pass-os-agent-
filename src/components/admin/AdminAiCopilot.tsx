@@ -74,8 +74,8 @@ interface SpeechRecognitionLike {
 
 const STARTER_COMMANDS = [
   'Aaj sabse zyada aur sabse kam token kisne kharch kiya?',
-  'Pending UTRs aur verified revenue check karo',
-  'Aaj sabhi users ko 2000 token ka offer chalu kar do',
+  'Firebase free tier reads aur writes aaj kitne hue?',
+  'Razorpay payments aur verified revenue check karo',
   'Users CSV export karo',
 ];
 
@@ -317,13 +317,13 @@ export const AdminAiCopilot: React.FC<AdminAiCopilotProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label="Super-Admin AI Command Copilot"
-        className="w-full max-w-lg h-full bg-white dark:bg-[#0F1520] border-l border-slate-200 dark:border-slate-800 flex flex-col shadow-2xl"
+        className="w-full max-w-lg h-full cosmic-glass bg-white/95 dark:bg-[#090E1D]/95 border-l border-slate-200/80 dark:border-slate-800 flex flex-col shadow-2xl"
       >
         {/* Top Header */}
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center shrink-0">
-              <Sparkles className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+        <div className="px-5 py-4 border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-blue-600/10 dark:bg-sky-500/15 border border-blue-600/20 dark:border-sky-400/30 flex items-center justify-center shrink-0">
+              <Sparkles className="w-4 h-4 text-blue-600 dark:text-sky-400" />
             </div>
             <div className="min-w-0">
               <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white truncate">
@@ -351,7 +351,7 @@ export const AdminAiCopilot: React.FC<AdminAiCopilotProps> = ({
                 }}
                 title="Clear Copilot thread"
                 aria-label="Clear Copilot thread"
-                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/80 cursor-pointer"
               >
                 <RotateCcw className="w-4 h-4" />
               </button>
@@ -360,7 +360,7 @@ export const AdminAiCopilot: React.FC<AdminAiCopilotProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Close Admin AI Copilot"
-              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/80 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -370,14 +370,14 @@ export const AdminAiCopilot: React.FC<AdminAiCopilotProps> = ({
         {/* Message Stream */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
           {messages.length === 0 ? (
-            <div className="py-6 space-y-5">
-              <div className="rounded-2xl bg-slate-50 dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-4 space-y-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-amber-700 dark:text-amber-300">
+            <div className="py-4 space-y-5">
+              <div className="cosmic-card rounded-2xl p-4 space-y-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-blue-700 dark:text-sky-300">
                   <ShieldCheck className="w-4 h-4 shrink-0" />
                   <span>Natural-Language Admin Console</span>
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Ask about today&apos;s IST token usage, pending UTR verifications, user plans, or command offers, promos, broadcast banners, 58-app switches, and pricing. Changes always show a Confirm card before applying.
+                  Ask about today&apos;s IST token usage, Razorpay payment orders, user plans, or command offers, promos, broadcast banners, feature kill-switches, and AI tone. Mutating actions always show a confirmation card first.
                 </p>
               </div>
 
@@ -391,7 +391,7 @@ export const AdminAiCopilot: React.FC<AdminAiCopilotProps> = ({
                       key={cmd}
                       type="button"
                       onClick={() => void handleSend(cmd)}
-                      className="text-left px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#131A26] hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/80 text-xs font-medium text-slate-800 dark:text-slate-200 transition-colors cursor-pointer"
+                      className="text-left px-3.5 py-2.5 rounded-xl cosmic-card hover:border-blue-500/40 dark:hover:border-sky-400/40 text-xs font-medium text-slate-800 dark:text-slate-200 transition-colors cursor-pointer"
                     >
                       {cmd}
                     </button>
@@ -408,14 +408,14 @@ export const AdminAiCopilot: React.FC<AdminAiCopilotProps> = ({
                   className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
                 >
                   {isUser ? (
-                    <div className="max-w-[85%] rounded-2xl bg-slate-900 dark:bg-amber-400 text-white dark:text-slate-950 px-3.5 py-2.5 text-xs sm:text-[13px] font-medium leading-relaxed">
+                    <div className="max-w-[85%] rounded-2xl bg-blue-600 dark:bg-sky-500 text-white dark:text-slate-950 px-3.5 py-2.5 text-xs sm:text-[13px] font-medium leading-relaxed shadow-xs">
                       {msg.content}
                     </div>
                   ) : (
                     <div className="w-full space-y-2.5">
                       <div className="flex items-start gap-2.5">
-                        <div className="w-7 h-7 rounded-lg bg-amber-500/15 border border-amber-400/30 flex items-center justify-center shrink-0 mt-0.5">
-                          <Bot className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                        <div className="w-7 h-7 rounded-lg bg-blue-600/10 dark:bg-sky-500/15 border border-blue-600/20 dark:border-sky-400/30 flex items-center justify-center shrink-0 mt-0.5">
+                          <Bot className="w-3.5 h-3.5 text-blue-600 dark:text-sky-400" />
                         </div>
                         <div className="flex-1 min-w-0 space-y-2">
                           <div className="text-xs sm:text-[13px] text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
@@ -443,18 +443,18 @@ export const AdminAiCopilot: React.FC<AdminAiCopilotProps> = ({
                             return (
                               <div
                                 key={act.id}
-                                className="rounded-xl bg-slate-50 dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-3.5 space-y-2.5"
+                                className="cosmic-card rounded-xl p-3.5 space-y-2.5"
                               >
                                 <div className="flex items-start justify-between gap-2">
                                   <div className="min-w-0">
-                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                    <div className="flex items-center gap-2 flex-wrap">
                                       <span className="text-xs font-semibold text-slate-900 dark:text-white">
                                         {act.title}
                                       </span>
                                       {act.riskLevel === 'high' && (
-                                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
-                                          <AlertTriangle className="w-2.5 h-2.5" />
-                                          HIGH
+                                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                                          <AlertTriangle className="w-3 h-3" />
+                                          High Impact
                                         </span>
                                       )}
                                     </div>
@@ -470,14 +470,14 @@ export const AdminAiCopilot: React.FC<AdminAiCopilotProps> = ({
                                       type="button"
                                       disabled={isReadOnly}
                                       onClick={() => void runAction(act)}
-                                      className="min-h-[34px] px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                                      className="min-h-[34px] px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                                     >
                                       {isReadOnly ? 'Read-Only' : 'Confirm & Apply'}
                                     </button>
                                     <button
                                       type="button"
                                       onClick={() => handleCancelAction(act.id)}
-                                      className="min-h-[34px] px-3 py-1.5 rounded-lg bg-slate-200/80 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-medium cursor-pointer"
+                                      className="min-h-[34px] px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
                                     >
                                       Cancel
                                     </button>
@@ -485,7 +485,7 @@ export const AdminAiCopilot: React.FC<AdminAiCopilotProps> = ({
                                 )}
 
                                 {state.status === 'executing' && (
-                                  <div className="flex items-center gap-1.5 text-[11px] text-amber-600 dark:text-amber-400">
+                                  <div className="flex items-center gap-1.5 text-[11px] text-blue-600 dark:text-sky-400">
                                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                                     <span>Applying to Firestore &amp; backend…</span>
                                   </div>
@@ -525,7 +525,7 @@ export const AdminAiCopilot: React.FC<AdminAiCopilotProps> = ({
 
           {isSending && (
             <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 dark:text-sky-400" />
               <span>Analyzing live dashboard metrics…</span>
             </div>
           )}
@@ -545,9 +545,9 @@ export const AdminAiCopilot: React.FC<AdminAiCopilotProps> = ({
             e.preventDefault();
             void handleSend();
           }}
-          className="p-4 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1520] shrink-0"
+          className="p-4 border-t border-slate-200/80 dark:border-slate-800/80 shrink-0"
         >
-          <div className="flex items-end gap-2 rounded-2xl bg-slate-100 dark:bg-[#131A26] border border-slate-300 dark:border-slate-700 px-3 py-2">
+          <div className="flex items-end gap-2 rounded-2xl bg-slate-100/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700/80 px-3 py-2 focus-within:border-blue-500 dark:focus-within:border-sky-400 transition-colors">
             <textarea
               rows={1}
               value={input}
@@ -577,7 +577,7 @@ export const AdminAiCopilot: React.FC<AdminAiCopilotProps> = ({
               type="submit"
               disabled={!input.trim() || isSending}
               aria-label="Send Admin command"
-              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl bg-amber-500 hover:bg-amber-600 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 disabled:opacity-40 cursor-pointer shrink-0"
+              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 disabled:opacity-40 cursor-pointer shrink-0"
             >
               <ArrowUp className="w-4 h-4 stroke-[2.5]" />
             </button>

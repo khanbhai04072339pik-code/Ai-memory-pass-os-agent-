@@ -61,6 +61,14 @@ export class ErrorBoundary extends React.Component<
     console.error('[ErrorBoundary]', error, info.componentStack);
   }
 
+  private handleContinue = () => {
+    this.setState({
+      hasError: false,
+      errorMessage: '',
+      firestorePath: null,
+    });
+  };
+
   private handleReload = () => {
     window.location.reload();
   };
@@ -107,11 +115,18 @@ export class ErrorBoundary extends React.Component<
             )}
           </div>
 
-          <div className="flex flex-col sm:flex-row gap-2.5">
+          <div className="flex flex-col sm:flex-row gap-2">
+            <button
+              type="button"
+              onClick={this.handleContinue}
+              className="flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer hover:opacity-90"
+            >
+              <span>Try Continue</span>
+            </button>
             <button
               type="button"
               onClick={this.handleReload}
-              className="flex-1 min-h-[42px] px-4 py-2 rounded-xl bg-[#0d0d0d] dark:bg-white text-white dark:text-[#0d0d0d] text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer hover:opacity-90"
+              className="flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-[#0d0d0d] dark:bg-white text-white dark:text-[#0d0d0d] text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer hover:opacity-90"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span>Reload App</span>
@@ -119,7 +134,7 @@ export class ErrorBoundary extends React.Component<
             <button
               type="button"
               onClick={() => void this.handleSignOutAndReload()}
-              className="flex-1 min-h-[42px] px-4 py-2 rounded-xl bg-black/[0.06] dark:bg-[#212121] border border-black/[0.08] dark:border-white/[0.1] text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer hover:opacity-90"
+              className="flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-black/[0.06] dark:bg-[#212121] border border-black/[0.08] dark:border-white/[0.1] text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer hover:opacity-90"
             >
               <LogOut className="w-3.5 h-3.5 text-amber-500" />
               <span>Switch Account</span>

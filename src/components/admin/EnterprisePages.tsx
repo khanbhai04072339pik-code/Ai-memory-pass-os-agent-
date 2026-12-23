@@ -31,7 +31,7 @@ import type {
   AiTonePreset,
   FeatureKillSwitchConfig,
   GlobalKillSwitchConfig,
-  PaymentVerificationRequest,
+  RazorpayOrderRecord,
   ScamReportEntry,
   SystemHealthReport,
   UserProfile,
@@ -91,7 +91,7 @@ export const TokenLeaderboardPage: React.FC<TokenLeaderboardPageProps> = ({
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
+        <div className="cosmic-card rounded-2xl p-5 shadow-xs dark:shadow-none">
           <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
             <span>Total Platform Tokens</span>
             <Coins className="w-4 h-4 text-amber-600 dark:text-amber-400" />
@@ -104,7 +104,7 @@ export const TokenLeaderboardPage: React.FC<TokenLeaderboardPageProps> = ({
           </p>
         </div>
 
-        <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
+        <div className="cosmic-card rounded-2xl p-5 shadow-xs dark:shadow-none">
           <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
             <span>Today IST ({todayIst})</span>
             <Activity className="w-4 h-4 text-sky-600 dark:text-sky-400" />
@@ -125,7 +125,7 @@ export const TokenLeaderboardPage: React.FC<TokenLeaderboardPageProps> = ({
           )}
         </div>
 
-        <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
+        <div className="cosmic-card rounded-2xl p-5 shadow-xs dark:shadow-none">
           <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
             <span>Estimated AI Spend (INR)</span>
             <Activity className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
@@ -138,7 +138,7 @@ export const TokenLeaderboardPage: React.FC<TokenLeaderboardPageProps> = ({
           </p>
         </div>
 
-        <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none flex flex-col justify-between gap-3">
+        <div className="cosmic-card rounded-2xl p-5 shadow-xs dark:shadow-none flex flex-col justify-between gap-3">
           <div>
             <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
               All-Time Top Consumer
@@ -160,7 +160,7 @@ export const TokenLeaderboardPage: React.FC<TokenLeaderboardPageProps> = ({
 
       {/* Real Backend API Requests & Error Summary + Model Routing */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none space-y-2">
+        <div className="cosmic-card rounded-2xl p-5 shadow-xs dark:shadow-none space-y-2">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
               <Cpu className="w-4 h-4 text-amber-600 dark:text-amber-400" />
@@ -192,7 +192,7 @@ export const TokenLeaderboardPage: React.FC<TokenLeaderboardPageProps> = ({
           </div>
         </div>
 
-        <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none space-y-2">
+        <div className="cosmic-card rounded-2xl p-5 shadow-xs dark:shadow-none space-y-2">
           <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
             Plan-Based Model Routing Distribution
           </h3>
@@ -222,7 +222,7 @@ export const TokenLeaderboardPage: React.FC<TokenLeaderboardPageProps> = ({
         </div>
       </div>
 
-      <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 overflow-hidden shadow-xs dark:shadow-none">
+      <div className="cosmic-card rounded-2xl overflow-hidden shadow-xs dark:shadow-none">
         <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-700/80">
           <h2 className="font-display text-base sm:text-lg font-semibold text-slate-900 dark:text-white">
             AI Usage &amp; Cost Leaderboard (Highest to Lowest)
@@ -354,7 +354,7 @@ export const WalletCreditsPage: React.FC<WalletCreditsPageProps> = ({
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-      <div className="lg:col-span-5 rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 sm:p-6 shadow-xs dark:shadow-none space-y-5">
+      <div className="lg:col-span-5 cosmic-card rounded-2xl p-5 sm:p-6 shadow-xs dark:shadow-none space-y-5">
         <div className="border-b border-slate-200 dark:border-slate-700/80 pb-4">
           <h2 className="font-display text-base sm:text-lg font-semibold text-slate-900 dark:text-white flex items-center gap-2">
             <Wallet className="w-5 h-5 text-amber-600 dark:text-amber-400" />
@@ -483,7 +483,7 @@ export const WalletCreditsPage: React.FC<WalletCreditsPageProps> = ({
         </form>
       </div>
 
-      <div className="lg:col-span-7 rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 overflow-hidden shadow-xs dark:shadow-none">
+      <div className="lg:col-span-7 cosmic-card rounded-2xl overflow-hidden shadow-xs dark:shadow-none">
         <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-700/80">
           <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
             Wallet Transaction Ledger ({safeWalletTxs.length})
@@ -578,7 +578,7 @@ const CRITICAL_KILL_SWITCH_KEYS = new Set<FeatureKillSwitchBooleanKey>([
   'autoHisab',
 ]);
 
-const KILL_SWITCH_ITEMS: Array<{
+const MVP_KILL_SWITCH_ITEMS: Array<{
   key: FeatureKillSwitchBooleanKey;
   title: string;
   desc: string;
@@ -587,19 +587,14 @@ const KILL_SWITCH_ITEMS: Array<{
   {
     key: 'liveVoiceMode',
     title: 'Live Voice Orb Assistant',
-    desc: 'Controls the full-screen real-time voice visualizer & speech loop in Chat.',
+    desc: 'Controls the real-time voice visualizer & speech loop in Chat.',
     critical: true,
   },
   {
-    key: 'appAutomation58',
-    title: '58-App Autonomous OS Bridge',
-    desc: 'Master toggle for Android Accessibility & deep-link multi-app task execution.',
+    key: 'autoHisab',
+    title: 'Auto Hisab & Notes Memory',
+    desc: 'Controls automatic expense/income bookkeeping & smart notes capture.',
     critical: true,
-  },
-  {
-    key: 'callSecretary',
-    title: 'AI Call Secretary & Fraud Shield',
-    desc: 'Controls incoming unknown caller screening & scam detection.',
   },
   {
     key: 'voiceAlarms',
@@ -611,18 +606,32 @@ const KILL_SWITCH_ITEMS: Array<{
     title: 'Code Vault Storage',
     desc: 'Controls saving & viewing generated code snippets in the side drawer.',
   },
+];
+
+const LEGACY_KILL_SWITCH_ITEMS: Array<{
+  key: FeatureKillSwitchBooleanKey;
+  title: string;
+  desc: string;
+  critical?: boolean;
+}> = [
+  {
+    key: 'appAutomation58',
+    title: '58-App OS Bridge (Retired in MVP)',
+    desc: 'Legacy compatibility flag kept off or dormant for backward-compatible schema sync.',
+  },
+  {
+    key: 'callSecretary',
+    title: 'AI Call Secretary (Retired in MVP)',
+    desc: 'Legacy compatibility flag for retired call-screening routes.',
+  },
   {
     key: 'mediaVault',
-    title: 'Encrypted Media Vault',
-    desc: 'Controls image, video & audio file uploads into Firebase Storage.',
-  },
-  {
-    key: 'autoHisab',
-    title: 'Auto Hisab & Notes Memory',
-    desc: 'Controls automatic expense/income bookkeeping & smart notes capture.',
-    critical: true,
+    title: 'Encrypted Media Vault (Retired in MVP)',
+    desc: 'Legacy compatibility flag for retired standalone media vault uploads.',
   },
 ];
+
+const KILL_SWITCH_ITEMS = [...MVP_KILL_SWITCH_ITEMS, ...LEGACY_KILL_SWITCH_ITEMS];
 
 export const FeatureKillSwitchPage: React.FC<KillSwitchPageProps> = ({
   killSwitch,
@@ -700,25 +709,30 @@ export const FeatureKillSwitchPage: React.FC<KillSwitchPageProps> = ({
       >
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
           <div className="space-y-1.5 min-w-0">
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-3">
               <h2 className="font-display text-base sm:text-lg font-semibold text-slate-900 dark:text-white flex items-center gap-2">
                 <ShieldAlert
                   className={`w-5 h-5 shrink-0 ${
                     isAppShutdown
                       ? 'text-rose-600 dark:text-rose-400'
-                      : 'text-amber-600 dark:text-amber-400'
+                      : 'text-blue-600 dark:text-sky-400'
                   }`}
                 />
                 <span>Global Emergency App Kill-Switch (Founder Only)</span>
               </h2>
               <span
-                className={`text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-lg border ${
+                className={`inline-flex items-center gap-1.5 text-xs font-mono font-semibold ${
                   isAppShutdown
-                    ? 'bg-rose-600 text-white border-rose-700'
-                    : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
+                    ? 'text-rose-700 dark:text-rose-300'
+                    : 'text-emerald-700 dark:text-emerald-300'
                 }`}
               >
-                {isAppShutdown ? 'EMERGENCY SHUTDOWN ACTIVE' : 'APP ONLINE'}
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    isAppShutdown ? 'bg-rose-500 animate-pulse' : 'bg-emerald-500'
+                  }`}
+                />
+                {isAppShutdown ? 'Emergency Shutdown Active' : 'App Online'}
               </span>
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
@@ -828,7 +842,7 @@ export const FeatureKillSwitchPage: React.FC<KillSwitchPageProps> = ({
       </div>
 
       {/* Feature Kill-Switch Audit Context & Reason Note */}
-      <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 sm:p-6 shadow-xs dark:shadow-none space-y-4">
+      <div className="cosmic-card rounded-2xl p-5 sm:p-6 shadow-xs dark:shadow-none space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h2 className="font-display text-base sm:text-lg font-semibold text-slate-900 dark:text-white">
@@ -869,12 +883,12 @@ export const FeatureKillSwitchPage: React.FC<KillSwitchPageProps> = ({
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {KILL_SWITCH_ITEMS.map((item) => {
+        {MVP_KILL_SWITCH_ITEMS.map((item) => {
           const enabled = killSwitch[item.key] !== false;
           return (
             <div
               key={item.key}
-              className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 flex items-center justify-between gap-4 shadow-xs dark:shadow-none"
+              className="cosmic-card rounded-2xl p-5 flex items-center justify-between gap-4"
             >
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
@@ -882,8 +896,8 @@ export const FeatureKillSwitchPage: React.FC<KillSwitchPageProps> = ({
                     {item.title}
                   </p>
                   {item.critical && (
-                    <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-400/30">
-                      Critical
+                    <span className="text-[11px] font-mono uppercase text-amber-700 dark:text-amber-300">
+                      · Core
                     </span>
                   )}
                 </div>
@@ -891,12 +905,17 @@ export const FeatureKillSwitchPage: React.FC<KillSwitchPageProps> = ({
                   {item.desc}
                 </p>
                 <p
-                  className={`mt-2 text-xs font-semibold ${
+                  className={`mt-2 inline-flex items-center gap-1.5 text-xs font-semibold ${
                     enabled
                       ? 'text-emerald-700 dark:text-emerald-400'
                       : 'text-rose-700 dark:text-rose-400'
                   }`}
                 >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      enabled ? 'bg-emerald-500' : 'bg-rose-500'
+                    }`}
+                  />
                   {enabled ? 'Active for All Users' : 'Paused Globally'}
                 </p>
               </div>
@@ -907,7 +926,7 @@ export const FeatureKillSwitchPage: React.FC<KillSwitchPageProps> = ({
                 aria-checked={enabled}
                 disabled={isReadOnly}
                 onClick={() => handleFeatureClick(item, enabled)}
-                className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
                   enabled
                     ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
                     : 'bg-rose-600 hover:bg-rose-700 text-white'
@@ -920,6 +939,49 @@ export const FeatureKillSwitchPage: React.FC<KillSwitchPageProps> = ({
           );
         })}
       </div>
+
+      <details className="cosmic-card rounded-2xl p-4 sm:p-5">
+        <summary className="cursor-pointer select-none text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2">
+          <span>Legacy Module Compatibility Flags ({LEGACY_KILL_SWITCH_ITEMS.length} Retired in MVP)</span>
+          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+            Click to expand
+          </span>
+        </summary>
+        <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-3">
+          {LEGACY_KILL_SWITCH_ITEMS.map((item) => {
+            const enabled = killSwitch[item.key] !== false;
+            return (
+              <div
+                key={item.key}
+                className="rounded-xl bg-slate-50/90 dark:bg-[#0B1018]/90 border border-slate-200 dark:border-slate-700/80 p-3.5 flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                    {item.title}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                    {item.desc}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enabled}
+                  disabled={isReadOnly}
+                  onClick={() => handleFeatureClick(item, enabled)}
+                  className={`min-h-[34px] px-3 py-1 rounded-lg text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                    enabled
+                      ? 'bg-slate-700 hover:bg-slate-800 text-white'
+                      : 'bg-rose-600 hover:bg-rose-700 text-white'
+                  }`}
+                >
+                  {enabled ? 'ON' : 'OFF'}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </details>
 
       {/* Confirmation Modal for Pausing Critical Feature Kill-Switches */}
       {confirmDisableTarget && (
@@ -1040,7 +1102,7 @@ export const AiBehaviorPage: React.FC<AiBehaviorPageProps> = ({
   onSubmit,
 }) => {
   return (
-    <div className="max-w-3xl rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-6 sm:p-7 shadow-xs dark:shadow-none space-y-6">
+    <div className="max-w-3xl cosmic-card rounded-2xl p-6 sm:p-7 shadow-xs dark:shadow-none space-y-6">
       <div className="border-b border-slate-200 dark:border-slate-700/80 pb-4">
         <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white flex items-center gap-2">
           <Bot className="w-5 h-5 text-amber-600 dark:text-amber-400" />
@@ -1114,7 +1176,7 @@ export const AiBehaviorPage: React.FC<AiBehaviorPageProps> = ({
                 <span>Hindi Live Voice Status</span>
               </p>
               <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
-                Allow spoken Hindi voice status updates during OS &amp; chat automation.
+                Allow spoken Hindi voice status updates during Live Voice &amp; Hinglish chat.
               </p>
             </div>
             <button
@@ -1171,8 +1233,8 @@ export const AiBehaviorPage: React.FC<AiBehaviorPageProps> = ({
             maxLength={2000}
             value={systemPrompt}
             onChange={(e) => setSystemPrompt(e.target.value)}
-            placeholder="Example: Always greet users respectfully, prioritize Indian UPI/Zomato/Flipkart context, and keep mobile answers scannable."
-            className="mt-1.5 w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-amber-500 disabled:opacity-60"
+            placeholder="Example: Always greet users respectfully, prioritize Indian UPI Auto-Hisab, Notes Vault & Voice Alarms context, and keep mobile answers scannable."
+            className="mt-1.5 w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-blue-500 disabled:opacity-60"
           />
         </label>
 
@@ -1242,7 +1304,7 @@ export const AdminRolesPage: React.FC<AdminRolesPageProps> = ({
   const safeRoles = Array.isArray(roles) ? roles : [];
   if (!isPrimarySuperAdmin) {
     return (
-      <div className="max-w-xl rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-6 flex items-start gap-3">
+      <div className="max-w-xl cosmic-card rounded-2xl p-6 flex items-start gap-3">
         <Lock className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
         <div>
           <h2 className="text-base font-semibold text-slate-900 dark:text-white">
@@ -1258,7 +1320,7 @@ export const AdminRolesPage: React.FC<AdminRolesPageProps> = ({
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-      <div className="lg:col-span-5 rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 sm:p-6 shadow-xs dark:shadow-none space-y-5">
+      <div className="lg:col-span-5 cosmic-card rounded-2xl p-5 sm:p-6 shadow-xs dark:shadow-none space-y-5">
         <div className="border-b border-slate-200 dark:border-slate-700/80 pb-4">
           <h2 className="font-display text-base sm:text-lg font-semibold text-slate-900 dark:text-white flex items-center gap-2">
             <UserCog className="w-5 h-5 text-amber-600 dark:text-amber-400" />
@@ -1291,7 +1353,7 @@ export const AdminRolesPage: React.FC<AdminRolesPageProps> = ({
             >
               <option value="admin">Admin (Operations, Users, Quotas, Switches, Broadcasts)</option>
               <option value="support_admin">Support Admin (Users, Quotas, Sessions, Scams, Broadcasts)</option>
-              <option value="finance_admin">Finance Admin (UTR Queue, Pricing, Promos, Wallet Credits)</option>
+              <option value="finance_admin">Finance Admin (Razorpay Ledger, Refunds, Pricing, Promos)</option>
               <option value="readonly_admin">Read-Only Admin (View Analytics, Logs &amp; Health Only)</option>
               <option value="super_admin">Super Admin (All Controls Except Founder Lock)</option>
             </select>
@@ -1322,14 +1384,14 @@ export const AdminRolesPage: React.FC<AdminRolesPageProps> = ({
         <div className="pt-3 border-t border-slate-200 dark:border-slate-700/80 space-y-2 text-[11px] text-slate-600 dark:text-slate-300">
           <p className="font-semibold text-slate-800 dark:text-slate-100">RBAC Enforcement Matrix</p>
           <p><strong>Super Admin:</strong> Full controls + delegated permissions; Founder Lock stays irrevocable.</p>
-          <p><strong>Admin:</strong> Users, quotas, kill-switches, 58-app controls, sessions &amp; announcements.</p>
-          <p><strong>Support Admin:</strong> Users, quotas, sessions, fraud logs &amp; announcements.</p>
-          <p><strong>Finance Admin:</strong> UTR verification, pricing plans, promos &amp; user wallet credits.</p>
+          <p><strong>Admin:</strong> Users, quotas, feature kill-switches, AI tone, sessions &amp; announcements.</p>
+          <p><strong>Support Admin:</strong> Users, quotas, sessions, security telemetry &amp; announcements.</p>
+          <p><strong>Finance Admin:</strong> Razorpay verified ledger, refunds, pricing plans, promos &amp; user wallet credits.</p>
           <p><strong>Read-Only Admin:</strong> View Overview, Reports, Audit Logs &amp; System Health; zero mutations allowed.</p>
         </div>
       </div>
 
-      <div className="lg:col-span-7 rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 overflow-hidden shadow-xs dark:shadow-none">
+      <div className="lg:col-span-7 cosmic-card rounded-2xl overflow-hidden shadow-xs dark:shadow-none">
         <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-700/80">
           <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
             Delegated Admin Accounts ({safeRoles.length + 1})
@@ -1430,7 +1492,7 @@ export const LiveSessionsPage: React.FC<LiveSessionsPageProps> = ({
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
+        <div className="cosmic-card rounded-2xl p-5 shadow-xs dark:shadow-none">
           <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
             <span>Online (Last 5m)</span>
             <Activity className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
@@ -1440,7 +1502,7 @@ export const LiveSessionsPage: React.FC<LiveSessionsPageProps> = ({
           </p>
         </div>
 
-        <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
+        <div className="cosmic-card rounded-2xl p-5 shadow-xs dark:shadow-none">
           <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
             <span>Android APK</span>
             <Smartphone className="w-4 h-4 text-amber-600 dark:text-amber-400" />
@@ -1450,7 +1512,7 @@ export const LiveSessionsPage: React.FC<LiveSessionsPageProps> = ({
           </p>
         </div>
 
-        <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
+        <div className="cosmic-card rounded-2xl p-5 shadow-xs dark:shadow-none">
           <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
             <span>Mobile Web</span>
             <MonitorSmartphone className="w-4 h-4 text-sky-600 dark:text-sky-400" />
@@ -1460,7 +1522,7 @@ export const LiveSessionsPage: React.FC<LiveSessionsPageProps> = ({
           </p>
         </div>
 
-        <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
+        <div className="cosmic-card rounded-2xl p-5 shadow-xs dark:shadow-none">
           <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
             <span>Desktop Web</span>
             <MonitorSmartphone className="w-4 h-4 text-slate-500 dark:text-slate-400" />
@@ -1471,7 +1533,7 @@ export const LiveSessionsPage: React.FC<LiveSessionsPageProps> = ({
         </div>
       </div>
 
-      <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 overflow-hidden shadow-xs dark:shadow-none">
+      <div className="cosmic-card rounded-2xl overflow-hidden shadow-xs dark:shadow-none">
         <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="font-display text-base sm:text-lg font-semibold text-slate-900 dark:text-white">
@@ -1651,7 +1713,7 @@ interface ScamShieldPageProps {
     highRiskCount: number;
     topPatterns: Array<[string, number]>;
   };
-  payments?: PaymentVerificationRequest[];
+  payments?: RazorpayOrderRecord[];
   healthReport?: SystemHealthReport | null;
   filter: 'all' | 'scam' | 'suspicious';
   setFilter: (f: 'all' | 'scam' | 'suspicious') => void;
@@ -1675,9 +1737,9 @@ export const ScamShieldAdminPage: React.FC<ScamShieldPageProps> = ({
   const safeCaught24h = metrics?.caught24h ?? 0;
 
   const repeatedRejectedUsers = React.useMemo(() => {
-    const map = new Map<string, { email: string; count: number; latestUtr: string }>();
+    const map = new Map<string, { email: string; count: number; latestOrderId: string }>();
     for (const p of safePayments) {
-      if (!p || p.status !== 'rejected') continue;
+      if (!p || (p.status !== 'failed' && p.failureCode !== 'INVALID_SIGNATURE')) continue;
       const existing = map.get(p.uid);
       if (existing) {
         existing.count += 1;
@@ -1685,7 +1747,7 @@ export const ScamShieldAdminPage: React.FC<ScamShieldPageProps> = ({
         map.set(p.uid, {
           email: p.userEmail || p.userName || p.uid,
           count: 1,
-          latestUtr: p.utrNumber || '—',
+          latestOrderId: p.orderId || '—',
         });
       }
     }
@@ -1703,30 +1765,20 @@ export const ScamShieldAdminPage: React.FC<ScamShieldPageProps> = ({
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
+        <div className="cosmic-card rounded-2xl p-5">
           <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
-            <span>Call Fraud Flagged (24h)</span>
-            <ShieldAlert className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-          </div>
-          <p className="mt-2.5 font-mono tabular-nums text-2xl font-semibold text-rose-700 dark:text-rose-400">
-            {safeCaught24h}
-          </p>
-        </div>
-
-        <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
-            <span>Repeated Rejected UTRs</span>
+            <span>Repeated Failed Payments</span>
             <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
           <p className="mt-2.5 font-mono tabular-nums text-2xl font-semibold text-slate-900 dark:text-white">
             {repeatedRejectedUsers.length}
           </p>
           <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-            Accounts with 2+ rejected UTR proofs
+            Accounts with 2+ failed Razorpay attempts
           </p>
         </div>
 
-        <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
+        <div className="cosmic-card rounded-2xl p-5">
           <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
             <span>Quota-Blocked Hits</span>
             <ShieldAlert className="w-4 h-4 text-sky-600 dark:text-sky-400" />
@@ -1739,7 +1791,7 @@ export const ScamShieldAdminPage: React.FC<ScamShieldPageProps> = ({
           </p>
         </div>
 
-        <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs dark:shadow-none">
+        <div className="cosmic-card rounded-2xl p-5">
           <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
             <span>Failed Admin Auth</span>
             <Lock className="w-4 h-4 text-rose-600 dark:text-rose-400" />
@@ -1751,37 +1803,50 @@ export const ScamShieldAdminPage: React.FC<ScamShieldPageProps> = ({
             Rejected unauthorized admin API probes
           </p>
         </div>
+
+        <div className="cosmic-card rounded-2xl p-5">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
+            <span>Archived Risk Logs (24h)</span>
+            <ShieldAlert className="w-4 h-4 text-blue-600 dark:text-sky-400" />
+          </div>
+          <p className="mt-2.5 font-mono tabular-nums text-2xl font-semibold text-slate-900 dark:text-white">
+            {safeCaught24h}
+          </p>
+          <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+            Historical incident records stored
+          </p>
+        </div>
       </div>
 
-      {/* Informational Fraud & Security Risk Telemetry */}
-      <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 p-5 sm:p-6 shadow-xs dark:shadow-none space-y-4">
+      {/* Security & Payment Risk Telemetry */}
+      <div className="cosmic-card rounded-2xl p-5 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-700/80 pb-3">
           <div>
             <h3 className="font-display text-sm sm:text-base font-semibold text-slate-900 dark:text-white">
-              Suspicious Payment &amp; Server Security Signals
+              Security &amp; Payment Risk Telemetry
             </h3>
             <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-              Informational risk telemetry from real UTR records and server endpoints. Accounts are never auto-banned without human review.
+              Live server signals from Razorpay signature verification, quota guards, and admin auth probes. Accounts are never auto-banned without human review.
             </p>
           </div>
-          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-            Top Call Threat Patterns:{' '}
-            {safeTopPatterns.length === 0
-              ? 'None'
-              : safeTopPatterns.map(([kw, count]) => `${kw} (${count})`).join(', ')}
-          </span>
+          {safeTopPatterns.length > 0 && (
+            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+              Archived Pattern Tags:{' '}
+              {safeTopPatterns.map(([kw, count]) => `${kw} (${count})`).join(', ')}
+            </span>
+          )}
         </div>
 
         {repeatedRejectedUsers.length === 0 && safeRecentEvents.length === 0 ? (
           <p className="text-xs text-slate-600 dark:text-slate-300">
-            No repeated UTR rejections or server security alerts observed in the current window.
+            No repeated Razorpay failures or server security alerts observed in the current window.
           </p>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {repeatedRejectedUsers.length > 0 && (
               <div className="space-y-2">
                 <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">
-                  Accounts with Repeated Rejected UTRs
+                  Accounts with Repeated Failed Razorpay Attempts
                 </p>
                 {repeatedRejectedUsers.map((entry) => (
                   <div
@@ -1793,11 +1858,11 @@ export const ScamShieldAdminPage: React.FC<ScamShieldPageProps> = ({
                         {entry.email}
                       </p>
                       <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                        Latest UTR: {entry.latestUtr}
+                        Latest Order: {entry.latestOrderId}
                       </p>
                     </div>
                     <span className="font-mono font-bold text-rose-700 dark:text-rose-400 shrink-0">
-                      {entry.count}x rejected
+                      {entry.count}x failed
                     </span>
                   </div>
                 ))}
@@ -1815,7 +1880,7 @@ export const ScamShieldAdminPage: React.FC<ScamShieldPageProps> = ({
                     className="rounded-xl bg-slate-50 dark:bg-[#0B1018] border border-slate-200 dark:border-slate-700 p-3 text-xs flex items-start justify-between gap-3"
                   >
                     <div className="min-w-0">
-                      <span className="font-mono uppercase text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                      <span className="font-mono uppercase text-[10px] font-bold text-blue-700 dark:text-sky-300">
                         {(ev.kind || 'event').replace(/_/g, ' ')}
                       </span>
                       <p className="mt-0.5 text-slate-800 dark:text-slate-200 break-words">
@@ -1833,14 +1898,14 @@ export const ScamShieldAdminPage: React.FC<ScamShieldPageProps> = ({
         )}
       </div>
 
-      <div className="rounded-2xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700/80 overflow-hidden shadow-xs dark:shadow-none">
+      <div className="cosmic-card rounded-2xl overflow-hidden">
         <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="font-display text-base sm:text-lg font-semibold text-slate-900 dark:text-white">
-              Automated Call Secretary Scam Logs ({safeReports.length})
+              Archived Incident &amp; Legacy Call Screening Logs ({safeReports.length})
             </h2>
             <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-              Automatically logged whenever AI Call Secretary intercepts OTP, KYC, or fraud calls.
+              Historical fraud and suspicious incident records preserved in Firestore for audit review.
             </p>
           </div>
           <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0B1018] border border-slate-200 dark:border-slate-700 w-fit">
@@ -1849,9 +1914,9 @@ export const ScamShieldAdminPage: React.FC<ScamShieldPageProps> = ({
                 key={lvl}
                 type="button"
                 onClick={() => setFilter(lvl)}
-                className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold capitalize cursor-pointer ${
+                className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold capitalize whitespace-nowrap shrink-0 cursor-pointer ${
                   filter === lvl
-                    ? 'bg-amber-500 text-white dark:bg-amber-400 dark:text-slate-950'
+                    ? 'bg-blue-600 text-white dark:bg-sky-500 dark:text-slate-950'
                     : 'text-slate-700 dark:text-slate-300'
                 }`}
               >
@@ -1863,7 +1928,7 @@ export const ScamShieldAdminPage: React.FC<ScamShieldPageProps> = ({
 
         {safeReports.length === 0 ? (
           <div className="p-10 text-center text-sm text-slate-600 dark:text-slate-300">
-            No scam or suspicious incidents logged yet.
+            No archived incident logs stored.
           </div>
         ) : (
           <div className="divide-y divide-slate-200 dark:divide-slate-700/80">

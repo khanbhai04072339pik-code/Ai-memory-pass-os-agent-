@@ -3,48 +3,36 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   AlarmClock,
-  AlertCircle,
-  ArrowUp,
-  ArrowUpRight,
+  ArrowRight,
   AudioLines,
   BookmarkCheck,
   Camera,
   Check,
-  CheckCircle2,
-  Code2,
   Copy,
   Crown,
   Download,
-  ExternalLink,
+  History,
   Image as ImageIcon,
-  ImagePlus,
   Loader2,
   Maximize2,
   Mic,
-  MicOff,
-  PhoneIncoming,
-  Play,
   Plus,
   RotateCcw,
-  ShieldCheck,
-  Smartphone,
+  ScanLine,
   Sparkles,
   Square,
   Volume2,
   VolumeX,
   WalletCards,
   X,
-  XCircle,
 } from 'lucide-react';
 import { cleanTextForSpeech } from '../lib/voiceRegistry';
 import { fetchWithFirebaseAuth, safeParseJsonResponse } from '../lib/apiClient';
 import { RobotMascot } from './RobotMascot';
 import type {
-  AgentAction,
   ChatImageAttachment,
   ChatMessage,
   ComposerMode,
-  DeliveredAppArtifact,
   FeatureKillSwitchConfig,
   GeneratedChatImage,
   PlanTier,
@@ -70,10 +58,18 @@ interface ChatCanvasProps {
   quotaError?: QuotaExceededError | null;
   onDismissQuotaError?: () => void;
   onOpenUpgrade?: () => void;
-  onOpenAppControl?: () => void;
   onOpenHisabNotes?: () => void;
-  onOpenCallShield?: () => void;
   onOpenVoiceAlarms?: () => void;
+  onOpenActivityHistory?: () => void;
+  activityHistoryCount?: number;
+  activityTotalSpendInr?: number;
+  todayHisabExpenseInr?: number;
+  todayHisabIncomeInr?: number;
+  todayHisabCount?: number;
+  totalHisabEntriesCount?: number;
+  savedNotesCount?: number;
+  nextAlarmLabel?: string | null;
+  activeAlarmsCount?: number;
   onOpenLiveVoice?: () => void;
   onSendMessage: (
     text: string,
@@ -83,8 +79,6 @@ interface ChatCanvasProps {
     }
   ) => Promise<void> | void;
   onStopGenerating?: () => void;
-  onOpenShieldForAction: (action: AgentAction, messageId: string) => void;
-  onOpenCheckoutForAction?: (action: AgentAction, messageId: string) => void;
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -415,15 +409,21 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   quotaError = null,
   onDismissQuotaError,
   onOpenUpgrade,
-  onOpenAppControl,
   onOpenHisabNotes,
-  onOpenCallShield,
   onOpenVoiceAlarms,
+  onOpenActivityHistory,
+  activityHistoryCount = 0,
+  activityTotalSpendInr = 0,
+  todayHisabExpenseInr = 0,
+  todayHisabIncomeInr = 0,
+  todayHisabCount = 0,
+  totalHisabEntriesCount = 0,
+  savedNotesCount = 0,
+  nextAlarmLabel = null,
+  activeAlarmsCount = 0,
   onOpenLiveVoice,
   onSendMessage,
   onStopGenerating,
-  onOpenShieldForAction,
-  onOpenCheckoutForAction,
 }) => {
   const [input, setInput] = useState('');
   const [attachedImage, setAttachedImage] =
@@ -437,12 +437,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   const [autoSpeak, setAutoSpeak] = useState(false);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [loadingTtsId, setLoadingTtsId] = useState<string | null>(null);
-  const [previewArtifact, setPreviewArtifact] =
-    useState<DeliveredAppArtifact | null>(null);
   const [zoomedImage, setZoomedImage] = useState<GeneratedChatImage | null>(
     null
   );
-  const [copiedArtifactId, setCopiedArtifactId] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -643,9 +640,6 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
     lastInputViaVoiceRef.current = false;
     baseInputBeforeVoiceRef.current = '';
 
-    if (composerMode === 'image') {
-      onChangeComposerMode('chat');
-    }
     void onSendMessage(messageText, {
       mode: sendMode,
       attachedImage: imageToSend,
@@ -855,6 +849,20 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   const planBadgeText =
     currentPlan === 'ultra' ? 'Ultra Pro' : currentPlan === 'pro' ? 'Pro' : 'Free';
 
+  const greetingText = useMemo(() => {
+    const hr = new Date().getHours();
+    if (hr < 12) return 'Good morning';
+    if (hr < 17) return 'Good afternoon';
+    return 'Good evening';
+  }, []);
+
+  const formatInrCompact = (amount: number) =>
+    new Intl.NumberFormat('en-IN', {
+      style: 'currency',
+      currency: 'INR',
+      maximumFractionDigits: 0,
+    }).format(Math.max(0, Math.round(amount)));
+
   return (
     <div className="flex-1 flex flex-col min-h-0 w-full bg-transparent text-slate-900 dark:text-slate-100 transition-colors">
       {/* Main Scrollable Thread */}
@@ -863,152 +871,159 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
         onScroll={handleScroll}
         className="flex-1 overflow-y-auto px-4 sm:px-6"
       >
-        <div className="max-w-3xl mx-auto w-full py-5 sm:py-6 min-h-full flex flex-col">
+        <div className="max-w-3xl mx-auto w-full py-5 sm:py-8 min-h-full flex flex-col">
           {messages.length === 0 && !isThinking && !hasStreamingText ? (
-            /* Cosmic Home Dashboard & Welcome Screen */
+            /* Calm, 1-Focus Flagship Memory Workspace */
             <div className="my-auto py-4 flex flex-col items-center text-center">
               <RobotMascot variant="hero" className="mb-3" />
 
               <h2
-                className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white"
+                className="font-display text-[26px] sm:text-[34px] font-bold tracking-[-0.02em] text-slate-900 dark:text-white leading-tight"
                 style={{ textWrap: 'balance' }}
               >
-                {firstName ? `Hello, ${firstName}` : 'Ready when you are'}
+                {firstName ? `${greetingText}, ${firstName}` : 'What should I remember?'}
               </h2>
-              <p className="mt-1.5 text-xs sm:text-sm text-slate-500 dark:text-slate-300 max-w-md">
-                Ask anything, generate images, track Auto-Hisab, or automate 58 daily Android &amp; web apps.
+              <p className="mt-2 text-[13.5px] sm:text-[15px] text-slate-600 dark:text-slate-300 max-w-md leading-relaxed">
+                Speak or type once — expenses, notes, and voice alarms organize themselves.
               </p>
 
-              {/* Live Status Strip */}
-              <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2 text-[11px] font-mono tabular-nums">
-                <span className="px-2.5 py-1 rounded-lg cosmic-card text-slate-600 dark:text-cyan-300">
-                  Voice: {voiceLanguage}
-                </span>
-                <span className="px-2.5 py-1 rounded-lg cosmic-card text-slate-600 dark:text-slate-200">
-                  Plan: {planBadgeText}
-                </span>
+              {/* Quiet Unboxed Status Line (Zero Pill Clutter) */}
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                <span>{voiceLanguage}</span>
+                <span aria-hidden="true">·</span>
+                <span>{planBadgeText}</span>
                 {quotaRemainingLabel && (
-                  <span className="px-2.5 py-1 rounded-lg cosmic-card text-emerald-700 dark:text-emerald-300">
-                    Quota: {quotaRemainingLabel}
-                  </span>
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-emerald-600 dark:text-emerald-400">
+                      {quotaRemainingLabel}
+                    </span>
+                  </>
+                )}
+                {currentPlan !== 'ultra' && onOpenUpgrade && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      onClick={onOpenUpgrade}
+                      className="font-sans font-semibold text-blue-600 dark:text-cyan-400 hover:underline cursor-pointer"
+                    >
+                      Upgrade
+                    </button>
+                  </>
                 )}
               </div>
 
-              {/* Compact Upgrade Strip for Free / Pro */}
-              {currentPlan !== 'ultra' && onOpenUpgrade && (
-                <button
-                  type="button"
-                  onClick={onOpenUpgrade}
-                  className="mt-4 w-full max-w-xl rounded-2xl cosmic-card cosmic-gold-glow px-4 py-2.5 flex items-center justify-between gap-3 text-left hover:brightness-105 transition-all cursor-pointer"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Crown className="w-4 h-4 text-amber-500 shrink-0" />
-                    <p className="text-xs text-slate-700 dark:text-slate-200 truncate">
-                      <span className="font-semibold text-amber-700 dark:text-amber-300">
-                        {currentPlan === 'free' ? 'Unlock Pro (₹399) & Ultra Pro (₹599)' : 'Upgrade to Ultra Pro (₹599/mo)'}
-                      </span>{' '}
-                      · Direct UPI &amp; instant quota boost
-                    </p>
-                  </div>
-                  <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 shrink-0">
-                    View Plans →
-                  </span>
-                </button>
-              )}
-
-              {/* 4 Quick Action Cards */}
-              <div className="mt-5 grid grid-cols-2 sm:grid-cols-4 gap-2.5 w-full max-w-xl text-left">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onChangeComposerMode(composerMode === 'image' ? 'chat' : 'image');
-                    textareaRef.current?.focus();
-                  }}
-                  className="min-h-[76px] p-3 rounded-2xl cosmic-card hover:border-cyan-400/50 transition-all cursor-pointer flex flex-col justify-between"
-                >
-                  <ImagePlus className="w-4 h-4 text-cyan-500" />
-                  <div className="mt-2">
-                    <p className="text-xs font-semibold text-slate-900 dark:text-white leading-tight">
-                      Create Image
-                    </p>
-                    <p className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                      AI Studio Art
-                    </p>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => onOpenAppControl?.()}
-                  className="min-h-[76px] p-3 rounded-2xl cosmic-card hover:border-cyan-400/50 transition-all cursor-pointer flex flex-col justify-between"
-                >
-                  <Smartphone className="w-4 h-4 text-blue-500" />
-                  <div className="mt-2">
-                    <p className="text-xs font-semibold text-slate-900 dark:text-white leading-tight">
-                      58-App Hub
-                    </p>
-                    <p className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                      OS Automation
-                    </p>
-                  </div>
-                </button>
-
+              {/* Today's Memory Pulse (Real In-Memory Metrics — Zero Extra Reads) */}
+              <div className="mt-7 grid grid-cols-1 sm:grid-cols-3 gap-3 w-full max-w-2xl text-left">
                 <button
                   type="button"
                   onClick={() => onOpenHisabNotes?.()}
-                  className="min-h-[76px] p-3 rounded-2xl cosmic-card hover:border-cyan-400/50 transition-all cursor-pointer flex flex-col justify-between"
+                  className="min-h-[92px] p-4 rounded-2xl cosmic-card hover:border-blue-500/40 dark:hover:border-cyan-400/45 transition-all cursor-pointer flex flex-col justify-between group"
                 >
-                  <WalletCards className="w-4 h-4 text-emerald-500" />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      Today&apos;s Spend
+                    </span>
+                    <WalletCards className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  </div>
                   <div className="mt-2">
-                    <p className="text-xs font-semibold text-slate-900 dark:text-white leading-tight">
-                      Hisab &amp; Notes
+                    <p className="font-mono tabular-nums text-xl font-bold text-slate-900 dark:text-white leading-none">
+                      {formatInrCompact(todayHisabExpenseInr)}
                     </p>
-                    <p className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                      ₹ Ledger Vault
+                    <p className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-1.5 truncate font-mono tabular-nums">
+                      {todayHisabCount > 0
+                        ? `${todayHisabCount} today · ${todayHisabIncomeInr > 0 ? `+${formatInrCompact(todayHisabIncomeInr)} in` : `${totalHisabEntriesCount} total`}`
+                        : totalHisabEntriesCount > 0
+                          ? `${totalHisabEntriesCount} saved entries`
+                          : 'Tap to log expense'}
                     </p>
                   </div>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() =>
-                    onOpenVoiceAlarms ? onOpenVoiceAlarms() : onOpenCallShield?.()
-                  }
-                  className="min-h-[76px] p-3 rounded-2xl cosmic-card hover:border-cyan-400/50 transition-all cursor-pointer flex flex-col justify-between"
+                  onClick={() => onOpenVoiceAlarms?.()}
+                  className="min-h-[92px] p-4 rounded-2xl cosmic-card hover:border-blue-500/40 dark:hover:border-cyan-400/45 transition-all cursor-pointer flex flex-col justify-between group"
                 >
-                  {onOpenVoiceAlarms ? (
-                    <AlarmClock className="w-4 h-4 text-amber-500" />
-                  ) : (
-                    <PhoneIncoming className="w-4 h-4 text-rose-500" />
-                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      Voice Alarms
+                    </span>
+                    <AlarmClock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  </div>
                   <div className="mt-2">
-                    <p className="text-xs font-semibold text-slate-900 dark:text-white leading-tight">
-                      {onOpenVoiceAlarms ? 'Voice Alarms' : 'Call Shield'}
+                    <p className="font-mono tabular-nums text-xl font-bold text-slate-900 dark:text-white leading-none truncate">
+                      {nextAlarmLabel ? nextAlarmLabel.split(' · ')[0] : 'None'}
                     </p>
-                    <p className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                      Proactive Alerts
+                    <p className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-1.5 truncate">
+                      {nextAlarmLabel
+                        ? `${nextAlarmLabel.split(' · ').slice(1).join(' · ') || 'Scheduled'} (${activeAlarmsCount} active)`
+                        : 'Set a spoken reminder'}
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onOpenActivityHistory?.()}
+                  className="min-h-[92px] p-4 rounded-2xl cosmic-card hover:border-blue-500/40 dark:hover:border-cyan-400/45 transition-all cursor-pointer flex flex-col justify-between group"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      Memory Vault
+                    </span>
+                    <History className="w-4 h-4 text-blue-600 dark:text-cyan-400 shrink-0" />
+                  </div>
+                  <div className="mt-2">
+                    <p className="font-mono tabular-nums text-xl font-bold text-slate-900 dark:text-white leading-none">
+                      {savedNotesCount + activityHistoryCount}
+                    </p>
+                    <p className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-1.5 truncate font-mono tabular-nums">
+                      {savedNotesCount} notes · {activityHistoryCount} logs
+                      {activityTotalSpendInr > 0
+                        ? ` · ${formatInrCompact(activityTotalSpendInr)}`
+                        : ''}
                     </p>
                   </div>
                 </button>
               </div>
 
-              {/* 4 Sample Prompt Chips */}
-              <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-xl text-left">
+              {/* High-Intent 1-Tap Starter Actions (Includes Instant Receipt Scan) */}
+              <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full max-w-2xl text-left">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="min-h-[52px] px-4 py-3 rounded-xl cosmic-card hover:border-blue-500/45 dark:hover:border-cyan-400/45 flex items-center justify-between gap-3 transition-all cursor-pointer group"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <ScanLine className="w-4 h-4 text-blue-600 dark:text-cyan-400 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-[13px] font-semibold text-slate-900 dark:text-white leading-tight truncate">
+                        Scan bill or UPI receipt
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                        Auto-extract amount into Hisab
+                      </p>
+                    </div>
+                  </div>
+                  <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-cyan-400 shrink-0 transition-transform group-hover:translate-x-0.5" />
+                </button>
+
                 {[
                   {
-                    label: 'Create an image of a futuristic car in Mumbai',
-                    mode: 'image' as ComposerMode,
-                  },
-                  {
-                    label: 'Order Veg Biryani on Zomato',
+                    label: 'Aaj ₹180 lunch aur chai add karo',
+                    hint: 'Auto-Hisab entry',
                     mode: 'chat' as ComposerMode,
                   },
                   {
-                    label: 'Book an Ola cab to airport',
+                    label: 'Subah 7 baje gym ka alarm lagao',
+                    hint: 'Voice reminder',
                     mode: 'chat' as ComposerMode,
                   },
                   {
-                    label: 'Explain React server components simply',
+                    label: 'Kal 4 baje dentist note save kar lo',
+                    hint: 'Memory Vault',
                     mode: 'chat' as ComposerMode,
                   },
                 ].map((item) => (
@@ -1018,9 +1033,17 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     onClick={() =>
                       void onSendMessage(item.label, { mode: item.mode })
                     }
-                    className="min-h-[44px] px-3.5 py-2.5 rounded-xl cosmic-card hover:border-cyan-400/50 text-[13px] text-slate-700 dark:text-slate-200 transition-all cursor-pointer truncate"
+                    className="min-h-[52px] px-4 py-3 rounded-xl cosmic-card hover:border-blue-500/45 dark:hover:border-cyan-400/45 flex items-center justify-between gap-3 transition-all cursor-pointer group"
                   >
-                    {item.label}
+                    <div className="min-w-0">
+                      <p className="text-[13px] font-medium text-slate-800 dark:text-slate-100 leading-tight truncate">
+                        {item.label}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                        {item.hint}
+                      </p>
+                    </div>
+                    <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-cyan-400 shrink-0 transition-transform group-hover:translate-x-0.5" />
                   </button>
                 ))}
               </div>
@@ -1126,173 +1149,39 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                           </div>
 
                           {msg.memorySaved && (
-                            <div className="rounded-xl cosmic-card px-3.5 py-2.5 flex items-center justify-between gap-3">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <BookmarkCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-                                <p className="text-xs text-slate-700 dark:text-slate-200 truncate">
-                                  Saved ({msg.memorySaved.kind}): {msg.memorySaved.title}
-                                </p>
-                              </div>
-                              {typeof msg.memorySaved.amount === 'number' && (
-                                <span className="font-mono tabular-nums text-xs font-semibold text-slate-900 dark:text-white shrink-0">
-                                  ₹{msg.memorySaved.amount.toLocaleString('en-IN')}
-                                </span>
-                              )}
-                            </div>
-                          )}
-
-                          {msg.action && (
-                            <div className="rounded-2xl cosmic-card cosmic-card-glow p-4 space-y-3">
-                              <div className="flex items-center justify-between gap-3">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (msg.memorySaved?.kind === 'hisab' || msg.memorySaved?.kind === 'note') {
+                                  onOpenHisabNotes?.();
+                                } else {
+                                  onOpenActivityHistory?.();
+                                }
+                              }}
+                              className="w-full max-w-md rounded-xl cosmic-card hover:border-emerald-500/45 px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition-all cursor-pointer group"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <BookmarkCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                                 <div className="min-w-0">
-                                  <p className="text-xs text-slate-500 dark:text-cyan-400">
-                                    {msg.action.app} · {msg.action.actionType}
+                                  <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                                    {msg.memorySaved.title}
                                   </p>
-                                  <p className="text-sm font-medium text-slate-900 dark:text-white mt-0.5 truncate">
-                                    {msg.action.target}
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                    Saved to {msg.memorySaved.kind === 'hisab' ? 'Auto-Hisab' : msg.memorySaved.kind === 'note' ? 'Notes Vault' : 'Memory'} · Tap to open
                                   </p>
                                 </div>
-                                {msg.action.status === 'running' && (
-                                  <span className="flex items-center gap-1.5 text-xs text-amber-500 shrink-0">
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                    <span>Running…</span>
-                                  </span>
-                                )}
-                                {msg.action.status === 'checkout_ready' && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      onOpenCheckoutForAction?.(msg.action!, msg.id)
-                                    }
-                                    className="min-h-[36px] px-3 py-1.5 rounded-xl bg-amber-400 text-slate-950 text-xs font-semibold flex items-center gap-1 hover:bg-amber-300 cursor-pointer shrink-0"
-                                  >
-                                    <span>Review &amp; Pay</span>
-                                    <ArrowUpRight className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
-                                {msg.action.status === 'paused_update' && (
-                                  <span className="flex items-center gap-1.5 text-xs text-amber-500 shrink-0">
-                                    <AlertCircle className="w-4 h-4" />
-                                    <span>Paused</span>
-                                  </span>
-                                )}
-                                {msg.action.status === 'executed' && (
-                                  <span className="flex items-center gap-1.5 text-xs text-emerald-500 shrink-0">
-                                    <CheckCircle2 className="w-4 h-4" />
-                                    <span>
-                                      {msg.action.deliveredArtifact ||
-                                      msg.action.capturedOutput
-                                        ? 'Completed'
-                                        : 'Dispatched'}
-                                    </span>
-                                  </span>
-                                )}
-                                {msg.action.status === 'failed' && (
-                                  <span className="flex items-center gap-1.5 text-xs text-rose-500 shrink-0">
-                                    <AlertCircle className="w-4 h-4" />
-                                    <span>Failed</span>
-                                  </span>
-                                )}
-                                {msg.action.status === 'cancelled' && (
-                                  <span className="flex items-center gap-1.5 text-xs text-[#6e6e80] dark:text-[#9b9b9b] shrink-0">
-                                    <XCircle className="w-4 h-4" />
-                                    <span>Cancelled</span>
-                                  </span>
-                                )}
-                                {msg.action.status === 'pending_approval' && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      onOpenShieldForAction(msg.action!, msg.id)
-                                    }
-                                    className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#0d0d0d] dark:bg-white text-white dark:text-[#0d0d0d] text-xs font-semibold flex items-center gap-1 hover:opacity-90 cursor-pointer shrink-0"
-                                  >
-                                    <span>Grant &amp; Run</span>
-                                    <ArrowUpRight className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
                               </div>
-
-                              <p className="text-xs text-[#374151] dark:text-[#d1d5db] bg-white dark:bg-[#212121] border border-black/[0.06] dark:border-white/[0.06] rounded-xl px-3 py-2">
-                                {msg.action.payload}
-                              </p>
-
-                              {msg.action.executionNote && (
-                                <p className="text-xs text-[#6e6e80] dark:text-[#9b9b9b]">
-                                  {msg.action.executionNote}
-                                </p>
-                              )}
-
-                              {msg.action.capturedOutput && (
-                                <div className="rounded-xl bg-white dark:bg-[#212121] border border-emerald-500/30 p-3 space-y-1">
-                                  <p className="text-[11px] font-semibold text-emerald-500">
-                                    Delivered Output
-                                  </p>
-                                  <p className="text-xs text-[#0d0d0d] dark:text-[#ececec] whitespace-pre-wrap leading-relaxed">
-                                    {msg.action.capturedOutput}
-                                  </p>
-                                </div>
-                              )}
-
-                              {msg.action.deliveredArtifact && (
-                                <div className="rounded-xl bg-white dark:bg-[#212121] border border-black/[0.08] dark:border-white/[0.1] p-3.5 space-y-2.5">
-                                  <div className="flex items-center gap-2">
-                                    <Code2 className="w-4 h-4 text-[#0d0d0d] dark:text-white shrink-0" />
-                                    <p className="text-sm font-semibold text-[#0d0d0d] dark:text-white truncate">
-                                      {msg.action.deliveredArtifact.title}
-                                    </p>
-                                  </div>
-                                  <p className="text-xs text-[#6e6e80] dark:text-[#9b9b9b]">
-                                    {msg.action.deliveredArtifact.summary}
-                                  </p>
-                                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setPreviewArtifact(
-                                          msg.action!.deliveredArtifact!
-                                        )
-                                      }
-                                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#0d0d0d] dark:bg-white text-white dark:text-[#0d0d0d] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                                    >
-                                      <Play className="w-3.5 h-3.5 fill-current" />
-                                      <span>Open Live App</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        try {
-                                          await navigator.clipboard.writeText(
-                                            msg.action!.deliveredArtifact!.htmlCode
-                                          );
-                                          setCopiedArtifactId(msg.id);
-                                          setTimeout(
-                                            () => setCopiedArtifactId(null),
-                                            1500
-                                          );
-                                        } catch {
-                                          // Clipboard unavailable
-                                        }
-                                      }}
-                                      className="min-h-[36px] px-3 py-1.5 rounded-xl border border-black/[0.1] dark:border-white/[0.12] text-xs font-medium text-[#0d0d0d] dark:text-[#ececec] flex items-center gap-1.5 cursor-pointer"
-                                    >
-                                      {copiedArtifactId === msg.id ? (
-                                        <>
-                                          <Check className="w-3.5 h-3.5 text-emerald-500" />
-                                          <span>Copied</span>
-                                        </>
-                                      ) : (
-                                        <>
-                                          <Copy className="w-3.5 h-3.5" />
-                                          <span>Copy Code</span>
-                                        </>
-                                      )}
-                                    </button>
-                                  </div>
-                                </div>
-                              )}
-                            </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                {typeof msg.memorySaved.amount === 'number' && (
+                                  <span className="font-mono tabular-nums text-xs font-bold text-slate-900 dark:text-white">
+                                    ₹{msg.memorySaved.amount.toLocaleString('en-IN')}
+                                  </span>
+                                )}
+                                <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-transform group-hover:translate-x-0.5" />
+                              </div>
+                            </button>
                           )}
+
                         </div>
                       </div>
                     )}
@@ -1402,7 +1291,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             className="relative w-full rounded-3xl cosmic-glass border border-slate-200/90 dark:border-blue-400/25 focus-within:border-cyan-400/60 shadow-[0_8px_28px_rgba(3,8,28,0.16)] dark:shadow-[0_10px_34px_rgba(3,8,28,0.55)] px-2.5 py-2 transition-all"
           >
             {/* Active Attachment or Active Tool Indicator Inside Pill */}
-            {(attachedImage || composerMode !== 'chat' || isTranscribing || voiceError) && (
+            {(attachedImage || composerMode !== 'chat' || isListening || isTranscribing || voiceError) && (
               <div className="flex flex-wrap items-center gap-2 px-2 pb-2">
                 {attachedImage && (
                   <div className="relative inline-flex items-center gap-2 rounded-xl cosmic-card p-1 pr-2">
@@ -1425,18 +1314,6 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   </div>
                 )}
 
-                {composerMode === 'image' && (
-                  <button
-                    type="button"
-                    onClick={() => onChangeComposerMode('chat')}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 text-white text-xs font-medium cursor-pointer"
-                  >
-                    <ImagePlus className="w-3.5 h-3.5" />
-                    <span>Create image</span>
-                    <X className="w-3 h-3" />
-                  </button>
-                )}
-
                 {composerMode === 'deep' && (
                   <button
                     type="button"
@@ -1447,6 +1324,17 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     <span>Deep reasoning</span>
                     <X className="w-3 h-3" />
                   </button>
+                )}
+
+                {isListening && (
+                  <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
+                    <span className="flex items-end gap-0.5 h-3" aria-hidden="true">
+                      <span className="w-0.5 h-2 bg-emerald-500 rounded-full animate-pulse" />
+                      <span className="w-0.5 h-3 bg-emerald-500 rounded-full animate-pulse" />
+                      <span className="w-0.5 h-1.5 bg-emerald-500 rounded-full animate-pulse" />
+                    </span>
+                    <span>Listening… speak in Hinglish, Hindi or English</span>
+                  </span>
                 )}
 
                 {isTranscribing && (
@@ -1512,25 +1400,6 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                       onClick={() => {
                         setPlusMenuOpen(false);
                         onChangeComposerMode(
-                          composerMode === 'image' ? 'chat' : 'image'
-                        );
-                      }}
-                      className="w-full min-h-[40px] px-3 py-2 rounded-xl text-[13px] text-slate-900 dark:text-slate-100 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center justify-between gap-2 cursor-pointer"
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <ImagePlus className="w-4 h-4 text-blue-500 dark:text-cyan-400" />
-                        <span>Create image</span>
-                      </span>
-                      {composerMode === 'image' && (
-                        <Check className="w-3.5 h-3.5 text-emerald-500" />
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPlusMenuOpen(false);
-                        onChangeComposerMode(
                           composerMode === 'deep' ? 'chat' : 'deep'
                         );
                       }}
@@ -1544,20 +1413,6 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                         <Check className="w-3.5 h-3.5 text-emerald-500" />
                       )}
                     </button>
-
-                    {onOpenAppControl && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPlusMenuOpen(false);
-                          onOpenAppControl();
-                        }}
-                        className="w-full min-h-[40px] px-3 py-2 rounded-xl text-[13px] text-slate-900 dark:text-slate-100 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] flex items-center gap-2.5 cursor-pointer"
-                      >
-                        <Smartphone className="w-4 h-4 text-blue-500 dark:text-cyan-400" />
-                        <span>58-App Actions</span>
-                      </button>
-                    )}
 
                     {onOpenLiveVoice && (
                       <button
@@ -1614,8 +1469,8 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 placeholder={
                   isListening
                     ? 'Listening… speak now'
-                    : composerMode === 'image'
-                      ? 'Describe the image to generate…'
+                    : composerMode === 'deep'
+                      ? 'Ask a deep reasoning or coding question…'
                       : 'Message AI Memory Pass'
                 }
                 className="flex-1 min-w-0 bg-transparent px-1 py-2 text-[15px] text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-400 focus:outline-none resize-none [field-sizing:content] min-h-[40px] max-h-40 leading-relaxed"
@@ -1633,16 +1488,16 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                       : 'Voice input'
                   }
                   title={isListening ? 'Listening… tap to stop' : 'Dictate'}
-                  className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full transition-all cursor-pointer disabled:opacity-45 ${
+                  className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full transition-all cursor-pointer disabled:opacity-45 ${
                     isListening
-                      ? 'bg-emerald-500 text-white animate-pulse'
+                      ? 'bg-emerald-500 text-white shadow-sm'
                       : 'text-slate-600 dark:text-slate-200 hover:bg-black/[0.06] dark:hover:bg-white/[0.1]'
                   }`}
                 >
                   {isListening ? (
-                    <Mic className="w-4 h-4" />
+                    <Square className="w-3.5 h-3.5 fill-current" />
                   ) : (
-                    <MicOff className="w-4 h-4" />
+                    <Mic className="w-[18px] h-[18px]" />
                   )}
                 </button>
 
@@ -1663,7 +1518,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     title="Send"
                     className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full bg-gradient-to-r from-blue-600 via-blue-500 to-cyan-500 text-white hover:brightness-110 transition-all cursor-pointer shadow-[0_4px_16px_rgba(37,99,235,0.4)]"
                   >
-                    <ArrowUp className="w-4 h-4 stroke-[2.5]" />
+                    <svg viewBox="0 0 24 24" className="w-4 h-4 stroke-current fill-none stroke-[2.5]" aria-hidden="true">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 19V5m0 0-7 7m7-7 7 7" />
+                    </svg>
                   </button>
                 ) : onOpenLiveVoice && featureKillSwitch?.liveVoiceMode !== false ? (
                   <button
@@ -1692,7 +1549,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     aria-label="Send message"
                     className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full bg-black/15 dark:bg-white/15 text-white/70 dark:text-slate-400 cursor-not-allowed"
                   >
-                    <ArrowUp className="w-4 h-4 stroke-[2.5]" />
+                    <svg viewBox="0 0 24 24" className="w-4 h-4 stroke-current fill-none stroke-[2.5]" aria-hidden="true">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 19V5m0 0-7 7m7-7 7 7" />
+                    </svg>
                   </button>
                 )}
               </div>
@@ -1700,7 +1559,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
           </form>
 
           <p className="text-center text-[11px] text-slate-500 dark:text-slate-400 leading-tight">
-            AI Memory Pass can make mistakes. Unsaved chats are never stored.
+            Private memory · Zero ads · AI responses may contain mistakes.
           </p>
         </div>
       </div>
@@ -1746,51 +1605,6 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 className="max-h-[76dvh] w-auto max-w-full rounded-xl object-contain"
               />
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Live Delivered App Preview Modal */}
-      {previewArtifact && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-6 bg-black/65 backdrop-blur-sm">
-          <div className="w-full max-w-4xl h-[88dvh] cosmic-card cosmic-card-glow rounded-2xl flex flex-col overflow-hidden shadow-2xl">
-            <div className="px-4 py-3 border-b border-slate-200 dark:border-blue-400/15 flex items-center justify-between gap-3 shrink-0">
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                  {previewArtifact.title}
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {previewArtifact.appType} · Live Preview
-                </p>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {previewArtifact.lovableUrl && (
-                  <a
-                    href={previewArtifact.lovableUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="min-h-[38px] px-3 py-1.5 rounded-xl cosmic-card text-xs font-medium text-slate-900 dark:text-white flex items-center gap-1.5"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Open in Lovable</span>
-                  </a>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setPreviewArtifact(null)}
-                  aria-label="Close live app preview"
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
-            <iframe
-              title={previewArtifact.title}
-              srcDoc={previewArtifact.htmlCode}
-              sandbox="allow-scripts allow-forms"
-              className="flex-1 w-full bg-white border-0"
-            />
           </div>
         </div>
       )}

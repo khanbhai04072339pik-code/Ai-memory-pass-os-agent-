@@ -125,6 +125,11 @@
         "downloadUrl": { "type": "string", "maxLength": 2000 },
         "mimeType": { "type": "string", "maxLength": 100 },
         "sizeBytes": { "type": "number" },
+        "sourceApp": { "type": "string", "maxLength": 64 },
+        "vaultFolder": { "type": "string", "maxLength": 64 },
+        "tags": { "type": "array" },
+        "mediaActionType": { "type": "string", "enum": ["video_edit", "video_generate", "image_generate", "media_import"] },
+        "isEdited": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "title", "mediaType", "summary", "storagePath", "downloadUrl", "createdAt"]
@@ -180,45 +185,61 @@
     },
     "PaymentSettings": {
       "title": "PaymentSettings",
-      "description": "Admin-controlled live UPI ID, merchant name, plan pricing, QR mode, and payment switch.",
+      "description": "Admin-controlled Razorpay gateway mode (sandbox/live), merchant name, plan pricing, and payment switch.",
       "type": "object",
       "properties": {
-        "upiVpa": { "type": "string", "maxLength": 120 },
+        "gateway": { "type": "string", "enum": ["razorpay"] },
+        "gatewayMode": { "type": "string", "enum": ["sandbox", "live"] },
         "merchantName": { "type": "string", "maxLength": 120 },
         "proPriceInr": { "type": "number" },
         "ultraPriceInr": { "type": "number" },
         "paymentsEnabled": { "type": "boolean" },
-        "qrMode": { "type": "string", "enum": ["dynamic", "custom"] },
-        "customQrUrl": { "type": "string", "maxLength": 2000 },
-        "customQrStoragePath": { "type": "string", "maxLength": 500 },
         "updatedBy": { "type": "string", "maxLength": 160 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["upiVpa", "merchantName", "proPriceInr", "ultraPriceInr", "paymentsEnabled", "qrMode", "updatedBy", "updatedAt"]
+      "required": ["gateway", "gatewayMode", "merchantName", "proPriceInr", "ultraPriceInr", "paymentsEnabled", "updatedBy", "updatedAt"]
     },
-    "PaymentVerificationRequest": {
-      "title": "PaymentVerificationRequest",
-      "description": "User-submitted UPI UTR and optional payment screenshot awaiting or processed by Super Admin.",
+    "RazorpayOrder": {
+      "title": "RazorpayOrder",
+      "description": "Server-verified Razorpay payment order, signature verification, and subscription activation audit record.",
       "type": "object",
       "properties": {
+        "orderId": { "type": "string", "maxLength": 128 },
+        "receipt": { "type": "string", "maxLength": 64 },
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "userEmail": { "type": "string", "maxLength": 160 },
         "userName": { "type": "string", "maxLength": 120 },
-        "currentPlan": { "type": "string", "enum": ["free", "pro", "ultra"] },
         "requestedPlan": { "type": "string", "enum": ["pro", "ultra"] },
-        "amountInr": { "type": "number" },
-        "transactionRef": { "type": "string", "maxLength": 128 },
-        "utrNumber": { "type": "string", "maxLength": 64 },
-        "promoCode": { "type": "string", "maxLength": 32 },
-        "discountPercent": { "type": "number" },
-        "screenshotUrl": { "type": "string", "maxLength": 2000 },
-        "screenshotStoragePath": { "type": "string", "maxLength": 500 },
-        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
-        "adminNote": { "type": "string", "maxLength": 300 },
+        "finalAmountInr": { "type": "number" },
+        "amountPaise": { "type": "number" },
+        "currency": { "type": "string", "enum": ["INR"] },
+        "mode": { "type": "string", "enum": ["sandbox", "live"] },
+        "status": { "type": "string", "enum": ["created", "attempted", "paid", "failed", "cancelled", "refunded"] },
+        "paymentId": { "type": "string", "maxLength": 128 },
+        "signatureVerified": { "type": "boolean" },
+        "subscriptionActivated": { "type": "boolean" },
+        "refundId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["uid", "userEmail", "userName", "currentPlan", "requestedPlan", "amountInr", "transactionRef", "utrNumber", "status", "createdAt", "updatedAt"]
+      "required": ["orderId", "uid", "requestedPlan", "finalAmountInr", "amountPaise", "currency", "mode", "status", "createdAt", "updatedAt"]
+    },
+    "RazorpayWebhookEvent": {
+      "title": "RazorpayWebhookEvent",
+      "description": "Idempotent Razorpay webhook audit log keyed by event ID.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "maxLength": 160 },
+        "eventType": { "type": "string", "maxLength": 80 },
+        "mode": { "type": "string", "enum": ["sandbox", "live"] },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "paymentId": { "type": "string", "maxLength": 128 },
+        "signatureValid": { "type": "boolean" },
+        "processed": { "type": "boolean" },
+        "outcome": { "type": "string", "maxLength": 300 },
+        "receivedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "eventType", "mode", "signatureValid", "processed", "receivedAt"]
     },
     "PricingSettings": {
       "title": "PricingSettings",
@@ -261,10 +282,11 @@
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "plan": { "type": "string", "enum": ["free", "pro", "ultra"] },
         "previousPlan": { "type": "string", "enum": ["free", "pro", "ultra"] },
-        "action": { "type": "string", "enum": ["activated", "renewed", "upgraded", "downgraded", "expired_to_free", "payment_submitted", "payment_rejected"] },
+        "action": { "type": "string", "enum": ["activated", "renewed", "upgraded", "downgraded", "expired_to_free", "payment_failed", "payment_cancelled", "refunded"] },
         "amountInr": { "type": "number" },
         "paymentRef": { "type": "string", "maxLength": 128 },
-        "utrNumber": { "type": "string", "maxLength": 64 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "paymentId": { "type": "string", "maxLength": 128 },
         "note": { "type": "string", "maxLength": 300 },
         "actorEmail": { "type": "string", "maxLength": 160 },
         "expiresAt": { "type": "number" },
@@ -480,6 +502,144 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["encryptedPayload", "slotCount", "updatedBy", "updatedAt"]
+    },
+    "ActivityHistoryEntry": {
+      "title": "ActivityHistoryEntry",
+      "description": "Unified user ledger for trips, bookings, Razorpay/UPI payments, and 58-app actions.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "category": {
+          "type": "string",
+          "enum": ["travel_flight", "travel_train", "travel_cab", "booking", "payment", "app_action", "other"]
+        },
+        "appName": { "type": "string", "maxLength": 64 },
+        "destinationOrRoute": { "type": "string", "maxLength": 160 },
+        "status": {
+          "type": "string",
+          "enum": ["completed", "scheduled", "pending_approval", "cancelled"]
+        },
+        "amountInr": { "type": "number" },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["UPI", "Card", "Wallet", "Cash", "N/A"]
+        },
+        "notes": { "type": "string", "maxLength": 600 },
+        "metaSummary": { "type": "string", "maxLength": 300 },
+        "hisabEntryId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "category", "appName", "status", "amountInr", "createdAt", "updatedAt"]
+    },
+    "ScheduledTask": {
+      "title": "ScheduledTask",
+      "description": "Smart multi-task booking and scheduled 58-app action item requiring explicit user approval before payment/execution.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "planGroupId": { "type": "string", "maxLength": 128 },
+        "originalCommand": { "type": "string", "maxLength": 400 },
+        "taskType": {
+          "type": "string",
+          "enum": ["flight", "train", "cab", "hotel", "food", "other_booking", "general_action"]
+        },
+        "targetApp": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "maxLength": 160 },
+        "origin": { "type": "string", "maxLength": 120 },
+        "destination": { "type": "string", "maxLength": 160 },
+        "routeOrTour": { "type": "string", "maxLength": 160 },
+        "scheduledAt": { "type": "number" },
+        "scheduleLabel": { "type": "string", "maxLength": 120 },
+        "executionMode": {
+          "type": "string",
+          "enum": ["immediate", "scheduled"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["scheduled", "ready_for_approval", "approved_executing", "executed", "cancelled"]
+        },
+        "estimatedAmountInr": { "type": "number" },
+        "automationSummary": { "type": "string", "maxLength": 500 },
+        "activityHistoryId": { "type": "string", "maxLength": 128 },
+        "hisabEntryId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "planGroupId",
+        "originalCommand",
+        "taskType",
+        "targetApp",
+        "title",
+        "scheduledAt",
+        "scheduleLabel",
+        "executionMode",
+        "status",
+        "estimatedAmountInr",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppBuildPipeline": {
+      "title": "AppBuildPipeline",
+      "description": "3-stage human-approved Autonomous App Builder Pipeline (App Spec -> GitHub Push -> APK Build & Online Release).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "projectName": { "type": "string", "maxLength": 120 },
+        "builderPlatform": { "type": "string", "enum": ["Lovable", "Replit", "Bolt", "Custom"] },
+        "targetPlatform": { "type": "string", "enum": ["Web + Android APK", "Web App", "Android APK"] },
+        "appPromptSpec": { "type": "string", "maxLength": 4000 },
+        "repoFullName": { "type": "string", "maxLength": 160 },
+        "branchName": { "type": "string", "maxLength": 80 },
+        "commitMessage": { "type": "string", "maxLength": 200 },
+        "workflowName": { "type": "string", "maxLength": 120 },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "spec_approval",
+            "building_in_platform",
+            "ready_for_github_push",
+            "pushing_to_github",
+            "ready_for_apk_build",
+            "building_apk",
+            "completed",
+            "cancelled"
+          ]
+        },
+        "specApprovedAt": { "type": "number" },
+        "githubPushApprovedAt": { "type": "number" },
+        "apkBuildApprovedAt": { "type": "number" },
+        "commitSha": { "type": "string", "maxLength": 80 },
+        "commitUrl": { "type": "string", "maxLength": 500 },
+        "workflowRunId": { "type": "number" },
+        "workflowRunUrl": { "type": "string", "maxLength": 500 },
+        "workflowRunStatus": { "type": "string", "maxLength": 40 },
+        "workflowConclusion": { "type": "string", "maxLength": 40 },
+        "apkArtifactUrl": { "type": "string", "maxLength": 500 },
+        "liveOnlineUrl": { "type": "string", "maxLength": 500 },
+        "lastError": { "type": "string", "maxLength": 400 },
+        "activityHistoryId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "projectName",
+        "builderPlatform",
+        "targetPlatform",
+        "appPromptSpec",
+        "repoFullName",
+        "branchName",
+        "commitMessage",
+        "workflowName",
+        "stage",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -487,9 +647,13 @@
       "schema": { "$ref": "#/entities/PaymentSettings" },
       "description": "Global admin-controlled configuration docs: paymentSettings, pricingSettings, quotaSettings, appMasterSwitches, broadcastAlert, featureKillSwitch, appKillSwitch, aiBehaviorSettings, popupBanner."
     },
-    "/paymentRequests/{requestId}": {
-      "schema": { "$ref": "#/entities/PaymentVerificationRequest" },
-      "description": "Real-time UPI UTR & payment screenshot verification queue."
+    "/paymentOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/RazorpayOrder" },
+      "description": "Server-verified Razorpay payment orders and subscription fulfillment records."
+    },
+    "/razorpayWebhookEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/RazorpayWebhookEvent" },
+      "description": "Idempotent Razorpay webhook delivery audit records."
     },
     "/promoCodes/{promoId}": {
       "schema": { "$ref": "#/entities/PromoCode" },
@@ -562,6 +726,18 @@
     "/users/{userId}/alarms/{alarmId}": {
       "schema": { "$ref": "#/entities/VoiceAlarm" },
       "description": "Proactive voice and lock-screen alarms."
+    },
+    "/users/{userId}/activityHistory/{activityId}": {
+      "schema": { "$ref": "#/entities/ActivityHistoryEntry" },
+      "description": "Unified activity, trip, booking, and payment history ledger."
+    },
+    "/users/{userId}/scheduledTasks/{taskId}": {
+      "schema": { "$ref": "#/entities/ScheduledTask" },
+      "description": "Smart multi-task booking planner and scheduled 58-app action queue."
+    },
+    "/users/{userId}/appBuildPipelines/{pipelineId}": {
+      "schema": { "$ref": "#/entities/AppBuildPipeline" },
+      "description": "Autonomous App Builder Pipeline records tracking 3-stage approval (App Spec, GitHub Push, APK Build/Online)."
     }
   }
 }

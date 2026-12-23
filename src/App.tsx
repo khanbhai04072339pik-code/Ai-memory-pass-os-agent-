@@ -1,21 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, onIdTokenChanged, signOut } from 'firebase/auth';
+import { onAuthStateChanged, onIdTokenChanged, signOut, type User as FirebaseUser } from 'firebase/auth';
 import { AlertTriangle, Ban, Loader2, LogOut, RefreshCw } from 'lucide-react';
 import { AuthWelcomeScreen } from './components/AuthWelcomeScreen';
 import { TopBar } from './components/TopBar';
 import { SideDrawer } from './components/SideDrawer';
 import { ChatCanvas } from './components/ChatCanvas';
-import { SecurityShieldModal } from './components/SecurityShieldModal';
 import { PricingModal } from './components/PricingModal';
 import { DrawerFeatureSheet } from './components/DrawerFeatureSheet';
-import { CallSecretaryModal } from './components/CallSecretaryModal';
 import {
   RingingAlarmOverlay,
   VoiceAlarmsModal,
 } from './components/VoiceAlarmsModal';
-import { AgentPauseModal } from './components/AgentPauseModal';
-import { AppControlCenterModal } from './components/AppControlCenterModal';
-import { CheckoutStopModal } from './components/CheckoutStopModal';
 import { LiveVoiceOverlay } from './components/LiveVoiceOverlay';
 import { AdminCommandCenter } from './components/AdminCommandCenter';
 import { AnnouncementPopupModal } from './components/AnnouncementPopupModal';
@@ -24,14 +19,13 @@ import { OfflineIndicator } from './components/PWAInstallButton';
 import { BottomNav, type BottomNavTab } from './components/BottomNav';
 import { SearchChatsView } from './components/SearchChatsView';
 import { ProfileView } from './components/ProfileView';
-import { MoreHubView } from './components/MoreHubView';
+import { ActivityHistoryView } from './components/ActivityHistoryView';
 import { RobotMascot } from './components/RobotMascot';
-import { UNIVERSAL_APP_REGISTRY } from './lib/appRegistry';
 import {
+  clearPendingApkNonce,
   performGoogleSignIn,
 } from './lib/apkAuthBridge';
 import {
-  DEFAULT_APP_MASTER_SWITCHES,
   DEFAULT_BROADCAST_ALERT,
   DEFAULT_FEATURE_KILL_SWITCH,
   DEFAULT_GLOBAL_KILL_SWITCH,
@@ -46,12 +40,8 @@ import { DEFAULT_VOICE_ID } from './lib/voiceRegistry';
 import { apiUrl, fetchWithFirebaseAuth, safeParseJsonResponse } from './lib/apiClient';
 import { auth } from './lib/firebase';
 import {
-  buildDefaultPermissions,
-  executeAndroidOSAction,
-  executeCrossAppStep,
   getBridgeCapabilities,
   hideFloatingHud,
-  openPlayStoreForApp,
   requestNativeAudioPermission,
   showFloatingHud,
   subscribeNativeAgentEvents,
@@ -59,7 +49,6 @@ import {
 } from './lib/androidBridge';
 import {
   detectDirectInAppOrStepCommand,
-  type CrossAppStepIntent,
   type InAppNavigationIntent,
 } from './lib/inAppRouter';
 import { speakNarration } from './lib/narrationEngine';
@@ -69,7 +58,7 @@ import {
 } from './lib/alarmEngine';
 import { useThemeMode } from './lib/theme';
 import {
-  addCallLog,
+  addActivityHistoryEntry,
   addChatMessage,
   addCodeSnippet,
   addHisabEntry,
@@ -78,11 +67,10 @@ import {
   buildFallbackUserProfile,
   consumeWalletMessageCredit,
   createChatSession,
-  deleteCallLog,
+  deleteActivityHistoryEntry,
   deleteChatSession,
   deleteCodeSnippet,
   deleteHisabEntry,
-  deleteMediaItem,
   deleteNoteEntry,
   deleteVoiceAlarm,
   ensureUserProfile,
@@ -91,21 +79,19 @@ import {
   getScopedUsageCount,
   getTodayIstDateKey,
   incrementScopedUsageCount,
-  logScamReport,
+  logActivityHistorySilently,
   markAlarmTriggered,
   recordUserTokenUsage,
   renameChatSession,
   resolveUserAdminRole,
+  subscribeActivityHistory,
   subscribeAlarms,
-  subscribeAppMasterSwitches,
   subscribeBroadcastAlert,
-  subscribeCallLogs,
   subscribeChats,
   subscribeCodeSnippets,
   subscribeFeatureKillSwitch,
   subscribeGlobalKillSwitch,
   subscribeHisab,
-  subscribeMediaItems,
   subscribeMessages,
   subscribeNotes,
   subscribeOwnSessionStatus,
@@ -113,27 +99,24 @@ import {
   subscribePopupBanner,
   subscribePricingSettings,
   subscribeQuotaSettings,
-  subscribeUserPaymentRequests,
   subscribeUserProfile,
   subscribeUserSubscriptionHistory,
   toggleVoiceAlarm,
+  updateActivityHistoryEntry,
   updateAgentSettingsInCloud,
-  updateMessageActionState,
   updateUserPlanInCloud,
   uploadGeneratedChatImage,
-  uploadMediaFileToVault,
   upsertUserSessionHeartbeat,
 } from './lib/firestoreService';
 import { PERMANENT_PAID_MONTHLY_QUOTAS } from './lib/plans';
 import type {
   ActiveDrawerSheet,
+  ActivityHistoryCategory,
+  ActivityHistoryEntry,
+  ActivityPaymentMethod,
   AdminRoleType,
-  AgentAction,
-  AgentPausePrompt,
   AgentSettings,
-  AppMasterSwitchesConfig,
   BroadcastAlertConfig,
-  CallLogEntry,
   ChatImageAttachment,
   ChatMessage,
   ChatSession,
@@ -143,11 +126,9 @@ import type {
   GeneratedChatImage,
   GlobalKillSwitchConfig,
   HisabEntry,
-  MediaItem,
   MemorySaveRecord,
   NoteEntry,
   PaymentSettingsConfig,
-  PaymentVerificationRequest,
   PlanTier,
   PopupBannerConfig,
   PricingSettingsConfig,
@@ -157,17 +138,10 @@ import type {
   StreamingReplyState,
   SubscriptionHistoryEntry,
   SubscriptionUsageSnapshot,
-  TargetApp,
   TokenUsageMetrics,
   UserProfile,
   VoiceAlarm,
 } from './types';
-
-interface PendingShieldState {
-  chatId: string;
-  messageId: string;
-  action: AgentAction;
-}
 
 interface ScopeInFlightState {
   isThinking: boolean;
@@ -186,8 +160,10 @@ export default function App() {
   } | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [profileLoadError, setProfileLoadError] = useState<string | null>(null);
+  const [profileRetryCount, setProfileRetryCount] = useState(0);
   const [isRetryingProfileSync, setIsRetryingProfileSync] = useState(false);
   const [chatPersistWarning, setChatPersistWarning] = useState<string | null>(null);
+  const [proxyAuthRequired, setProxyAuthRequired] = useState(false);
   const [paymentSettings, setPaymentSettings] = useState<PaymentSettingsConfig>(
     DEFAULT_PAYMENT_SETTINGS
   );
@@ -196,9 +172,6 @@ export default function App() {
   );
   const [quotaSettings, setQuotaSettings] = useState<QuotaSettingsConfig>(
     DEFAULT_QUOTA_SETTINGS
-  );
-  const [appMasterSwitches, setAppMasterSwitches] = useState<AppMasterSwitchesConfig>(
-    DEFAULT_APP_MASTER_SWITCHES
   );
   const [featureKillSwitch, setFeatureKillSwitch] = useState<FeatureKillSwitchConfig>(
     DEFAULT_FEATURE_KILL_SWITCH
@@ -216,20 +189,18 @@ export default function App() {
   const [subscriptionHistory, setSubscriptionHistory] = useState<
     SubscriptionHistoryEntry[]
   >([]);
-  const [userPaymentRequests, setUserPaymentRequests] = useState<
-    PaymentVerificationRequest[]
-  >([]);
 
   const [chats, setChats] = useState<ChatSession[]>([]);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-
   const [hisabEntries, setHisabEntries] = useState<HisabEntry[]>([]);
   const [notes, setNotes] = useState<NoteEntry[]>([]);
   const [codeSnippets, setCodeSnippets] = useState<CodeSnippet[]>([]);
-  const [mediaItems, setMediaItems] = useState<MediaItem[]>([]);
-  const [callLogs, setCallLogs] = useState<CallLogEntry[]>([]);
   const [alarms, setAlarms] = useState<VoiceAlarm[]>([]);
+  const [activityHistory, setActivityHistory] = useState<ActivityHistoryEntry[]>([]);
+  const [activityHistoryLoading, setActivityHistoryLoading] = useState<boolean>(true);
+  const [activityHistoryError, setActivityHistoryError] = useState<string | null>(null);
+  const [activityRefreshTick, setActivityRefreshTick] = useState<number>(0);
 
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
@@ -241,25 +212,14 @@ export default function App() {
   const [continuousVoiceHud, setContinuousVoiceHud] = useState(false);
   const [activeNavTab, setActiveNavTab] = useState<BottomNavTab | 'search'>('chat');
   const [activeSheet, setActiveSheet] = useState<ActiveDrawerSheet>(null);
-  const [sheetFocusSection, setSheetFocusSection] = useState<
-    'voice' | 'android' | 'theme' | null
-  >(null);
-  const [mediaVaultQuery, setMediaVaultQuery] = useState('');
-  const [appControlQuery, setAppControlQuery] = useState('');
-  const [highlightedApp, setHighlightedApp] = useState<TargetApp | null>(null);
+  const [sheetFocusSection, setSheetFocusSection] = useState<'voice' | 'theme' | null>(null);
   const [ephemeralScopeId, setEphemeralScopeId] = useState<string>(
     () => `ephemeral_${Date.now()}`
   );
   const [inFlightByScope, setInFlightByScope] = useState<
     Record<string, ScopeInFlightState>
   >({});
-  const [pausePrompt, setPausePrompt] = useState<AgentPausePrompt | null>(null);
   const [ringingAlarm, setRingingAlarm] = useState<VoiceAlarm | null>(null);
-  const [pendingShield, setPendingShield] = useState<PendingShieldState | null>(
-    null
-  );
-  const [pendingCheckout, setPendingCheckout] =
-    useState<PendingShieldState | null>(null);
   const firedAlarmMinutesRef = useRef<Set<string>>(new Set());
   const sessionActionRef = useRef<string>('Active on Chat');
   const currentScopeKey = activeChatId || ephemeralScopeId;
@@ -276,6 +236,7 @@ export default function App() {
   inFlightByScopeRef.current = inFlightByScope;
   const authTransitionSeqRef = useRef<number>(0);
   const lastAuthUidRef = useRef<string | null>(null);
+  const isSwitchingAccountRef = useRef<boolean>(false);
 
   const activeInFlight = inFlightByScope[currentScopeKey];
   const isThinking = Boolean(activeInFlight?.isThinking);
@@ -319,7 +280,6 @@ export default function App() {
     setQuotaError(null);
     setSubscriptionSnapshot(null);
     setSubscriptionHistory([]);
-    setUserPaymentRequests([]);
     setChats([]);
     setActiveChatId(null);
     setEphemeralScopeId(nextScope);
@@ -328,13 +288,11 @@ export default function App() {
     setHisabEntries([]);
     setNotes([]);
     setCodeSnippets([]);
-    setMediaItems([]);
-    setCallLogs([]);
     setAlarms([]);
-    setPendingShield(null);
-    setPausePrompt(null);
+    setActivityHistory([]);
+    setActivityHistoryLoading(false);
+    setActivityHistoryError(null);
     setRingingAlarm(null);
-    setPendingCheckout(null);
   };
 
   // Helper to ensure post-login sync steps never stall the Dashboard transition on slow mobile networks
@@ -358,9 +316,29 @@ export default function App() {
     }
   };
 
+  const resolveFirebaseAuthProvider = (
+    fbUser: FirebaseUser
+  ): 'google' | 'phone' | 'email' => {
+    const providerIds =
+      fbUser.providerData?.map((p) => p?.providerId).filter(Boolean) || [];
+    if (providerIds.includes('google.com')) return 'google';
+    if (providerIds.includes('phone') || fbUser.phoneNumber) return 'phone';
+    if (providerIds.includes('password')) return 'email';
+    return 'google';
+  };
+
   // Firebase Auth listener with exclusive Super-Admin lock & strict UID-change reset
   useEffect(() => {
+    let firstAuthEventSettled = false;
+    const authReadyGuard = window.setTimeout(() => {
+      if (!firstAuthEventSettled) {
+        setAuthReady(true);
+      }
+    }, 6000);
+
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      firstAuthEventSettled = true;
+      window.clearTimeout(authReadyGuard);
       const seq = ++authTransitionSeqRef.current;
 
       if (!fbUser) {
@@ -368,6 +346,7 @@ export default function App() {
         setAdminSession(null);
         setUserProfile(null);
         setProfileLoadError(null);
+        setProfileRetryCount(0);
         resetUserWorkspaceState();
         setAuthReady(true);
         return;
@@ -379,6 +358,7 @@ export default function App() {
         setAdminSession(null);
         setUserProfile(null);
         setProfileLoadError(null);
+        setProfileRetryCount(0);
         resetUserWorkspaceState();
       }
 
@@ -443,19 +423,13 @@ export default function App() {
       }
 
       setAdminSession(null);
-      const providerId = activeFbUser.providerData?.[0]?.providerId;
-      const authProvider =
-        providerId === 'phone'
-          ? 'phone'
-          : providerId === 'password'
-            ? 'email'
-            : 'google';
+      const authProvider = resolveFirebaseAuthProvider(activeFbUser);
 
       try {
         setProfileLoadError(null);
         const profile = await withAuthStepTimeout(
           ensureUserProfile(activeFbUser, authProvider),
-          4500,
+          12000,
           'Cloud Firestore sync timed out; continuing to Dashboard while retrying in background.'
         );
         if (authTransitionSeqRef.current !== seq || auth.currentUser?.uid !== activeFbUser.uid) {
@@ -463,17 +437,22 @@ export default function App() {
         }
         setUserProfile(profile);
         setProfileLoadError(null);
+        setProfileRetryCount(0);
       } catch (err) {
         if (authTransitionSeqRef.current !== seq || auth.currentUser?.uid !== activeFbUser.uid) {
           return;
         }
-        console.error('Failed to load user profile, continuing with provisional session:', err);
-        setUserProfile(buildFallbackUserProfile(activeFbUser, authProvider));
-        setProfileLoadError(
+        const errMsg =
           err instanceof Error
             ? err.message
-            : 'Unable to sync your profile with Cloud Firestore.'
-        );
+            : 'Unable to sync your profile with Cloud Firestore.';
+        if (errMsg.toLowerCase().includes('timed out')) {
+          console.warn('User profile sync slow; continuing with provisional session:', errMsg);
+        } else {
+          console.error('Failed to load user profile, continuing with provisional session:', err);
+        }
+        setUserProfile(buildFallbackUserProfile(activeFbUser, authProvider));
+        setProfileLoadError(errMsg);
       } finally {
         if (authTransitionSeqRef.current === seq) {
           setAuthReady(true);
@@ -481,7 +460,10 @@ export default function App() {
       }
     });
 
-    return () => unsub();
+    return () => {
+      window.clearTimeout(authReadyGuard);
+      unsub();
+    };
   }, []);
 
   // Keep native Android Accessibility Bridge synced with active Firebase ID token, HTTPS backend URL & voice language
@@ -517,7 +499,6 @@ export default function App() {
     const unsubPaymentSettings = subscribePaymentSettings(setPaymentSettings);
     const unsubPricingSettings = subscribePricingSettings(setPricingSettings);
     const unsubQuotaSettings = subscribeQuotaSettings(setQuotaSettings);
-    const unsubAppSwitches = subscribeAppMasterSwitches(setAppMasterSwitches);
     const unsubKillSwitch = subscribeFeatureKillSwitch(setFeatureKillSwitch);
     const unsubBroadcastAlert = subscribeBroadcastAlert(setBroadcastAlert);
     const unsubPopupBanner = subscribePopupBanner(setPopupBanner);
@@ -536,14 +517,11 @@ export default function App() {
         // Ignore
       }
     });
-    const unsubUserPayReqs = subscribeUserPaymentRequests(uid, setUserPaymentRequests);
     const unsubSubHistory = subscribeUserSubscriptionHistory(uid, setSubscriptionHistory);
     const unsubChats = subscribeChats(uid, setChats);
     const unsubHisab = subscribeHisab(uid, setHisabEntries);
     const unsubNotes = subscribeNotes(uid, setNotes);
     const unsubCode = subscribeCodeSnippets(uid, setCodeSnippets);
-    const unsubMedia = subscribeMediaItems(uid, setMediaItems);
-    const unsubCalls = subscribeCallLogs(uid, setCallLogs);
     const unsubAlarms = subscribeAlarms(uid, (items) => {
       setAlarms(items);
       items.forEach((a) => {
@@ -556,22 +534,38 @@ export default function App() {
       unsubPaymentSettings();
       unsubPricingSettings();
       unsubQuotaSettings();
-      unsubAppSwitches();
       unsubKillSwitch();
       unsubBroadcastAlert();
       unsubPopupBanner();
       unsubOwnSession();
-      unsubUserPayReqs();
       unsubSubHistory();
       unsubChats();
       unsubHisab();
       unsubNotes();
       unsubCode();
-      unsubMedia();
-      unsubCalls();
       unsubAlarms();
     };
   }, [userProfile?.uid, adminSession]);
+
+  // Isolated real-time subscription for Activity & Expense History (with retry & timeout safety)
+  useEffect(() => {
+    const uid = userProfile?.uid;
+    if (!uid || adminSession || auth.currentUser?.uid !== uid) {
+      setActivityHistoryLoading(false);
+      return;
+    }
+    setActivityHistoryLoading(true);
+    setActivityHistoryError(null);
+    return subscribeActivityHistory(
+      uid,
+      (items) => {
+        setActivityHistory(items);
+        setActivityHistoryError(null);
+      },
+      (errMsg) => setActivityHistoryError(errMsg),
+      () => setActivityHistoryLoading(false)
+    );
+  }, [userProfile?.uid, adminSession, activityRefreshTick]);
 
   const refreshSubscriptionStatus = async () => {
     const snap = await fetchServerSubscriptionStatus();
@@ -579,10 +573,6 @@ export default function App() {
       setSubscriptionSnapshot(snap);
     }
   };
-
-  const latestPaymentReq = Array.isArray(userPaymentRequests)
-    ? userPaymentRequests[0]
-    : undefined;
 
   useEffect(() => {
     if (!userProfile?.uid || adminSession) return;
@@ -607,8 +597,6 @@ export default function App() {
     userProfile?.walletMessageCredits,
     userProfile?.walletMessagesConsumed,
     quotaSettings.updatedAt,
-    latestPaymentReq?.status,
-    latestPaymentReq?.updatedAt,
     adminSession,
   ]);
 
@@ -642,6 +630,18 @@ export default function App() {
       unsubGlobal();
     };
   }, [userProfile?.uid, adminSession?.uid]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onRequired = () => setProxyAuthRequired(true);
+    const onCleared = () => setProxyAuthRequired(false);
+    window.addEventListener('amp-proxy-auth-required', onRequired);
+    window.addEventListener('amp-proxy-auth-cleared', onCleared);
+    return () => {
+      window.removeEventListener('amp-proxy-auth-required', onRequired);
+      window.removeEventListener('amp-proxy-auth-cleared', onCleared);
+    };
+  }, []);
 
   const lastHeartbeatAtRef = useRef<number>(0);
 
@@ -835,8 +835,8 @@ export default function App() {
         if (msg.attachedImage?.dataUrl) {
           const uploadedUrl = await uploadGeneratedChatImage(uid, msg.attachedImage.dataUrl, {
             title: (msg.content || 'Chat Photo').slice(0, 80),
-            summary: 'Photo shared in chat — auto-saved to Media Vault',
-            saveToMediaVault: featureKillSwitch.mediaVault !== false,
+            summary: 'Photo shared in chat',
+            saveToMediaVault: false,
           });
           if (uploadedUrl) {
             persistedContent = `![Uploaded image](${uploadedUrl})\n\n${persistedContent}`.trim();
@@ -845,8 +845,8 @@ export default function App() {
         if (msg.generatedImage?.dataUrl) {
           const imageUrl = await uploadGeneratedChatImage(uid, msg.generatedImage.dataUrl, {
             title: (msg.generatedImage.prompt || 'AI Generated Image').slice(0, 80),
-            summary: `AI Image (${msg.generatedImage.aspectRatio}) — auto-saved from chat`,
-            saveToMediaVault: featureKillSwitch.mediaVault !== false,
+            summary: `AI Image (${msg.generatedImage.aspectRatio})`,
+            saveToMediaVault: false,
           });
           if (imageUrl) {
             const safeAlt = msg.generatedImage.prompt.replace(/[\[\]\n]/g, ' ').slice(0, 80);
@@ -863,7 +863,6 @@ export default function App() {
           content: safeContent,
           detectedLanguage: msg.detectedLanguage,
           modelUsed: msg.modelUsed,
-          action: msg.action,
           memorySaved: msg.memorySaved,
         });
       } catch (persistErr) {
@@ -895,146 +894,18 @@ export default function App() {
     return localMsg.id;
   };
 
-  const patchMessageActionState = async (
-    uid: string,
-    chatId: string | null,
-    messageId: string,
-    action: AgentAction,
-    targetScopeKey?: string
-  ): Promise<void> => {
-    if (
-      chatId &&
-      chatId !== 'ephemeral' &&
-      !messageId.startsWith('local_') &&
-      auth.currentUser?.uid === uid
-    ) {
-      try {
-        await updateMessageActionState(uid, chatId, messageId, action);
-        return;
-      } catch (err) {
-        console.warn('[Chat] Cloud action state update failed; updating locally:', err);
-      }
-    }
-    const resolvedScope = targetScopeKey || currentScopeKeyRef.current;
-    const existing =
-      ephemeralChatsRef.current.get(resolvedScope) ??
-      (currentScopeKeyRef.current === resolvedScope ? messagesRef.current : []);
-    const next = existing.map((m) =>
-      m.id === messageId ? { ...m, action } : m
-    );
-    ephemeralChatsRef.current.set(resolvedScope, next);
-    if (currentScopeKeyRef.current === resolvedScope) {
-      messagesRef.current = next;
-      setMessages(next);
-    }
-  };
-
-  // Listen to real-time Android APK Accessibility workflow, Call Screening & Update Guard events
+  // Listen to real-time Android APK voice alarm events
   useEffect(() => {
     const uid = userProfile?.uid;
     if (!uid) return;
     const voiceLang = userProfile.voiceLanguage || 'hinglish';
-    const chatId = activeChatId || 'ephemeral';
-    const scopeKey = currentScopeKey;
 
     return subscribeNativeAgentEvents(async (ev) => {
-      if (ev.stage === 'incoming_call_screened') {
-        speakNarration(ev.message, voiceLang, true);
-        if (userProfile.callSecretaryEnabled && featureKillSwitch.callSecretary !== false) {
-          try {
-            const parsedCall = ev.output ? (JSON.parse(ev.output) as { callerNumber?: string; isUnknown?: boolean }) : {};
-            const callerNumber = String(parsedCall.callerNumber || 'Unknown').slice(0, 40);
-            await addCallLog(uid, {
-              callerNumber,
-              callerLabel: 'Unknown Incoming Call (Android Shield)',
-              riskLevel: 'suspicious',
-              fraudIndicators: ['Unsaved / Unknown Caller ID'],
-              summary: ev.message || `Intercepted unknown incoming call from ${callerNumber}.`,
-              transcript: `Android CallScreeningService intercepted unknown number: ${callerNumber}`,
-            });
-          } catch {
-            // Non-fatal if output payload is missing or Firestore write skipped
-          }
-        }
-        return;
-      }
-
       if (ev.stage === 'voice_alarm_triggered') {
         speakNarration(ev.message, voiceLang, true);
-        return;
       }
-
-      const targetMsg = messagesRef.current.find((m) => m.action?.id === ev.actionId);
-      if (!targetMsg?.action) return;
-
-      if (ev.stage === 'ui_drift_or_update') {
-        speakNarration(ev.message, voiceLang, true);
-        setPausePrompt({
-          actionId: ev.actionId,
-          chatId,
-          messageId: targetMsg.id,
-          app: targetMsg.action.app,
-          packageName: targetMsg.action.packageName,
-          reason: 'app_update_required',
-          spokenPrompt: ev.message,
-        });
-        await patchMessageActionState(
-          uid,
-          chatId,
-          targetMsg.id,
-          {
-            ...targetMsg.action,
-            status: 'paused_update',
-            executionNote: ev.message,
-          },
-          scopeKey
-        );
-        return;
-      }
-
-      if (ev.stage === 'checkout_ready') {
-        speakNarration(ev.message, voiceLang, true);
-        const readyAction: AgentAction = {
-          ...targetMsg.action,
-          status: 'checkout_ready',
-          liveStepIndex: Math.max(3, (targetMsg.action.steps?.length ?? 4) - 1),
-          executionNote: ev.message,
-          capturedOutput: ev.output || targetMsg.action.capturedOutput,
-        };
-        await patchMessageActionState(uid, chatId, targetMsg.id, readyAction, scopeKey);
-        setPendingCheckout({ chatId, messageId: targetMsg.id, action: readyAction });
-        return;
-      }
-
-      const stageStepMap: Record<string, number> = {
-        entered_app: 1,
-        scrolled: 1,
-        text_injected: 2,
-        submitted: 3,
-        result_captured: 4,
-        completed: 4,
-      };
-      const nextStep = stageStepMap[ev.stage] ?? targetMsg.action.liveStepIndex ?? 1;
-      const isDone =
-        ev.stage === 'completed' ||
-        ev.stage === 'result_captured' ||
-        ev.stage === 'timeout';
-
-      await patchMessageActionState(
-        uid,
-        chatId,
-        targetMsg.id,
-        {
-          ...targetMsg.action,
-          status: isDone ? 'executed' : 'running',
-          liveStepIndex: nextStep,
-          executionNote: ev.message,
-          capturedOutput: ev.output || targetMsg.action.capturedOutput,
-        },
-        scopeKey
-      );
     });
-  }, [userProfile?.uid, userProfile?.voiceLanguage, activeChatId, currentScopeKey]);
+  }, [userProfile?.uid, userProfile?.voiceLanguage]);
 
   const handleNewChat = () => {
     const nextScope = `ephemeral_${Date.now()}`;
@@ -1043,8 +914,6 @@ export default function App() {
     setActiveSheet(null);
     setActiveNavTab('chat');
     setQuotaError(null);
-    setPendingShield(null);
-    setPendingCheckout(null);
     setActiveChatId(null);
     setEphemeralScopeId(nextScope);
     messagesRef.current = [];
@@ -1057,8 +926,6 @@ export default function App() {
     if (chatId === activeChatId) return;
     creatingChatScopeRef.current = null;
     setQuotaError(null);
-    setPendingShield(null);
-    setPendingCheckout(null);
     messagesRef.current = [];
     setMessages([]);
     setActiveChatId(chatId);
@@ -1100,8 +967,8 @@ export default function App() {
         if (msg.attachedImage?.dataUrl) {
           const uploadedUrl = await uploadGeneratedChatImage(uid, msg.attachedImage.dataUrl, {
             title: (msg.content || 'Chat Photo').slice(0, 80),
-            summary: 'Photo shared in chat — auto-saved to Media Vault',
-            saveToMediaVault: featureKillSwitch.mediaVault !== false,
+            summary: 'Photo shared in chat',
+            saveToMediaVault: false,
           });
           if (uploadedUrl) {
             persistedContent = `![Uploaded image](${uploadedUrl})\n\n${persistedContent}`.trim();
@@ -1110,8 +977,8 @@ export default function App() {
         if (msg.generatedImage?.dataUrl) {
           const imageUrl = await uploadGeneratedChatImage(uid, msg.generatedImage.dataUrl, {
             title: (msg.generatedImage.prompt || 'AI Generated Image').slice(0, 80),
-            summary: `AI Image (${msg.generatedImage.aspectRatio}) — auto-saved from chat`,
-            saveToMediaVault: featureKillSwitch.mediaVault !== false,
+            summary: `AI Image (${msg.generatedImage.aspectRatio})`,
+            saveToMediaVault: false,
           });
           if (imageUrl) {
             const safeAlt = msg.generatedImage.prompt.replace(/[\[\]\n]/g, ' ').slice(0, 80);
@@ -1123,7 +990,6 @@ export default function App() {
           role: msg.role,
           content: persistedContent.trim() || 'Shared content',
           modelUsed: msg.modelUsed,
-          action: msg.action,
           memorySaved: msg.memorySaved,
         });
       }
@@ -1165,11 +1031,41 @@ export default function App() {
     plan: PlanTier,
     orderId: string,
     paymentId: string,
-    status: 'verified' | 'downgraded'
+    status: 'verified' | 'downgraded',
+    meta?: { amountInr?: number; paymentMethod?: string }
   ) => {
     if (!userProfile) return;
     // Never activate paid plans purely from client side; only Free downgrade is allowed here
     if (plan !== 'free' || status !== 'downgraded') {
+      if (status === 'verified' && plan !== 'free') {
+        const rawMethod = (meta?.paymentMethod || 'UPI').toLowerCase();
+        const paymentMethod: ActivityPaymentMethod = rawMethod.includes('card')
+          ? 'Card'
+          : rawMethod.includes('wallet')
+            ? 'Wallet'
+            : rawMethod.includes('cash')
+              ? 'Cash'
+              : 'UPI';
+        void logActivityHistorySilently(
+          userProfile.uid,
+          {
+            title: `${plan === 'ultra' ? 'Ultra Pro' : 'Pro'} Plan Activated`,
+            category: 'payment',
+            appName: 'Razorpay',
+            destinationOrRoute: orderId ? `Order ${orderId.slice(-8)}` : undefined,
+            status: 'completed',
+            amountInr:
+              typeof meta?.amountInr === 'number' && meta.amountInr > 0
+                ? meta.amountInr
+                : plan === 'ultra'
+                  ? 599
+                  : 399,
+            paymentMethod,
+            notes: paymentId ? `Verified Payment ID: ${paymentId}` : 'Verified via Razorpay',
+          },
+          { syncToHisab: false }
+        );
+      }
       await refreshSubscriptionStatus();
       return;
     }
@@ -1195,6 +1091,7 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    clearPendingApkNonce();
     setActiveSheet(null);
     setActiveNavTab('chat');
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
@@ -1203,6 +1100,7 @@ export default function App() {
     setAdminSession(null);
     setUserProfile(null);
     setProfileLoadError(null);
+    setProfileRetryCount(0);
     resetUserWorkspaceState();
     await signOut(auth);
   };
@@ -1211,27 +1109,23 @@ export default function App() {
     const fbUser = auth.currentUser;
     if (!fbUser || adminSession || isRetryingProfileSync) return;
     setIsRetryingProfileSync(true);
-    const providerId = fbUser.providerData?.[0]?.providerId;
-    const authProvider =
-      providerId === 'phone'
-        ? 'phone'
-        : providerId === 'password'
-          ? 'email'
-          : 'google';
+    const authProvider = resolveFirebaseAuthProvider(fbUser);
     try {
       const profile = await withAuthStepTimeout(
         ensureUserProfile(fbUser, authProvider),
-        6000,
+        12000,
         'Cloud Firestore sync timed out. Retrying automatically.'
       );
       if (auth.currentUser?.uid !== fbUser.uid) return;
       setUserProfile(profile);
       setProfileLoadError(null);
+      setProfileRetryCount(0);
     } catch (err) {
       if (auth.currentUser?.uid !== fbUser.uid) return;
       setProfileLoadError(
         err instanceof Error ? err.message : 'Unable to reach Cloud Firestore.'
       );
+      setProfileRetryCount((prev) => prev + 1);
     } finally {
       setIsRetryingProfileSync(false);
     }
@@ -1242,14 +1136,27 @@ export default function App() {
     if (!uid || !profileLoadError || adminSession || auth.currentUser?.uid !== uid) {
       return;
     }
+    const onOnline = () => {
+      void handleRetryProfileSync();
+    };
+    window.addEventListener('online', onOnline);
+    if (profileRetryCount >= 6) {
+      return () => window.removeEventListener('online', onOnline);
+    }
+    const delayMs = Math.min(20000, 4000 * Math.pow(1.5, profileRetryCount));
     const timer = window.setTimeout(() => {
       void handleRetryProfileSync();
-    }, 4000);
-    return () => window.clearTimeout(timer);
+    }, delayMs);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('online', onOnline);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userProfile?.uid, profileLoadError, adminSession]);
+  }, [userProfile?.uid, profileLoadError, profileRetryCount, adminSession]);
 
   const handleSwitchAccount = async () => {
+    if (isSwitchingAccountRef.current) return;
+    isSwitchingAccountRef.current = true;
     setActiveSheet(null);
     setActiveNavTab('chat');
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
@@ -1270,21 +1177,42 @@ export default function App() {
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code?: string }).code)
           : 'auth/unknown';
-      const message = err instanceof Error ? err.message : String(err);
-      console.error('[App] Google switch-account failed:', { code, message, err });
       if (
         code === 'auth/popup-closed-by-user' ||
         code === 'auth/cancelled-popup-request' ||
+        code === 'auth/popup-blocked' ||
+        code === 'auth/popup-interrupted' ||
+        code === 'auth/web-storage-unsupported' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
         code.startsWith('native/')
       ) {
         return;
       }
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn('[App] Google switch-account failed:', { code, message });
       setAdminSession(null);
       setUserProfile(null);
       setProfileLoadError(null);
       resetUserWorkspaceState();
       await signOut(auth);
+    } finally {
+      isSwitchingAccountRef.current = false;
     }
+  };
+
+  const extractRouteHint = (text: string): string | undefined => {
+    const clean = (text || '').trim();
+    const arrowMatch = clean.match(
+      /([A-Za-z][A-Za-z\s]{1,22}?)\s*(?:->|→|to|se)\s*([A-Za-z][A-Za-z\s]{1,22})/i
+    );
+    if (arrowMatch) {
+      const from = arrowMatch[1].trim();
+      const to = arrowMatch[2].trim();
+      if (from.length >= 2 && to.length >= 2) {
+        return `${from} → ${to}`.slice(0, 160);
+      }
+    }
+    return undefined;
   };
 
   const persistMemoryRecord = async (uid: string, record: MemorySaveRecord) => {
@@ -1295,6 +1223,36 @@ export default function App() {
         type: record.hisabType ?? 'expense',
         category: record.category ?? 'Daily Spend',
       });
+      const textHint = `${record.title} ${record.category || ''} ${record.content || ''}`.toLowerCase();
+      if (
+        /(flight|train|cab|ola|uber|rapido|trip|tour|travel|hotel|makemytrip|irctc|booking|ticket|razorpay|upi)/.test(
+          textHint
+        )
+      ) {
+        const inferredCategory: ActivityHistoryCategory = /(flight|air)/.test(textHint)
+          ? 'travel_flight'
+          : /(train|rail|irctc)/.test(textHint)
+            ? 'travel_train'
+            : /(cab|ola|uber|rapido|taxi)/.test(textHint)
+              ? 'travel_cab'
+              : /(hotel|booking|ticket|tour|trip)/.test(textHint)
+                ? 'booking'
+                : 'payment';
+        void logActivityHistorySilently(
+          uid,
+          {
+            title: record.title,
+            category: inferredCategory,
+            appName: 'Auto-Hisab',
+            destinationOrRoute: extractRouteHint(`${record.title} ${record.content}`),
+            status: 'completed',
+            amountInr: Number(record.amount ?? 0),
+            paymentMethod: 'UPI',
+            notes: record.content?.slice(0, 300),
+          },
+          { syncToHisab: false }
+        );
+      }
     } else if (record.kind === 'note') {
       await addNoteEntry(uid, {
         title: record.title,
@@ -1339,18 +1297,6 @@ export default function App() {
       };
     });
   };
-
-  const effectiveEnabledApps = useMemo(() => {
-    const merged: Record<string, boolean> = {
-      ...(userProfile?.enabledApps || {}),
-    };
-    for (const [appName, masterOn] of Object.entries(appMasterSwitches.apps)) {
-      if (masterOn === false) {
-        merged[appName] = false;
-      }
-    }
-    return merged;
-  }, [userProfile?.enabledApps, appMasterSwitches.apps]);
 
   const walletCreditsRemaining = useMemo(() => {
     const granted = Number(userProfile?.walletMessageCredits || 0);
@@ -1503,61 +1449,20 @@ export default function App() {
       }
     }
 
-    const applyInAppControlIntent = async (intent: InAppNavigationIntent) => {
+    const applyInAppControlIntent = (intent: InAppNavigationIntent) => {
       if (intent.setTheme) {
         setTheme(intent.setTheme);
       }
-      if (intent.toggleApp && userProfile) {
-        const currentEnabled = userProfile.enabledApps || {};
-        await updateAgentSettingsInCloud(userProfile.uid, {
-          voiceLanguage: userProfile.voiceLanguage,
-          preferredVoice: userProfile.preferredVoice || DEFAULT_VOICE_ID,
-          securityShieldAlwaysOn: userProfile.securityShieldAlwaysOn,
-          callSecretaryEnabled: userProfile.callSecretaryEnabled,
-          enabledApps: {
-            ...currentEnabled,
-            [intent.toggleApp.app]: intent.toggleApp.enabled,
-          },
-        });
-      }
       setSheetFocusSection(intent.focusSection ?? null);
-      setMediaVaultQuery(intent.mediaQuery ?? '');
-      setAppControlQuery(intent.appQuery ?? '');
-      setHighlightedApp(intent.highlightedApp ?? null);
       if (intent.sheet) {
         setIsLiveVoiceOpen(false);
         setActiveSheet(intent.sheet);
       }
     };
 
-    const runCrossAppStepIntent = async (step: CrossAppStepIntent) => {
-      const bridgeCaps = getBridgeCapabilities();
-      if (bridgeCaps.isNativeApk && continuousVoiceHud) {
-        showFloatingHud(
-          step.appName || 'Active App',
-          step.assistantReply
-        );
-      }
-      const stepRes = await executeCrossAppStep(step.stepType, {
-        appName: step.appName,
-        targetLabel: step.targetLabel,
-        voiceLanguage: userProfile.voiceLanguage || 'hinglish',
-      });
-      if (!isLiveVoiceOpenRef.current) {
-        speakNarration(
-          stepRes.note || step.assistantReply,
-          userProfile.voiceLanguage || 'hinglish',
-          true
-        );
-      }
-      return stepRes;
-    };
-
     const attachedImage = options?.attachedImage;
     const requestMode: ComposerMode =
-      options?.mode === 'image' || options?.mode === 'deep'
-        ? options.mode
-        : 'chat';
+      options?.mode === 'deep' ? 'deep' : 'chat';
 
     const directCommand =
       !attachedImage && requestMode === 'chat'
@@ -1565,31 +1470,30 @@ export default function App() {
         : null;
 
     if (directCommand) {
-      await appendChatMessage(
-        uid,
-        targetChatId,
-        { role: 'user', content: text },
-        originScopeKey
-      );
-      if (directCommand.kind === 'in_app') {
-        await applyInAppControlIntent(directCommand.intent);
+      try {
+        await appendChatMessage(
+          uid,
+          targetChatId,
+          { role: 'user', content: text },
+          originScopeKey
+        ).catch(() => '');
+        applyInAppControlIntent(directCommand.intent);
         await appendChatMessage(
           uid,
           targetChatId,
           { role: 'assistant', content: directCommand.intent.assistantReply },
           originScopeKey
-        );
-      } else {
-        const stepOut = await runCrossAppStepIntent(directCommand.step);
-        const reply = stepOut.screenText
-          ? `${directCommand.step.assistantReply}\n\n**Screen text:**\n${stepOut.screenText}`
-          : stepOut.note || directCommand.step.assistantReply;
+        ).catch(() => '');
+      } catch (directErr) {
         await appendChatMessage(
           uid,
           targetChatId,
-          { role: 'assistant', content: reply },
+          {
+            role: 'assistant',
+            content: `Error: ${directErr instanceof Error ? directErr.message : 'Unable to execute command right now.'}`,
+          },
           originScopeKey
-        );
+        ).catch(() => '');
       }
       return;
     }
@@ -1603,16 +1507,12 @@ export default function App() {
         attachedImage,
       },
       originScopeKey
-    );
+    ).catch(() => '');
 
     const abortController = new AbortController();
 
     sessionActionRef.current =
-      requestMode === 'image'
-        ? 'Generating AI Image'
-        : requestMode === 'deep'
-          ? 'Deep Reasoning Query'
-          : 'Sending AI Command';
+      requestMode === 'deep' ? 'Deep Reasoning Query' : 'Sending AI Command';
     updateScopeInFlight(originScopeKey, () => ({
       isThinking: true,
       abortController,
@@ -1620,11 +1520,9 @@ export default function App() {
         {
           id: `step_${Date.now()}_0`,
           label:
-            requestMode === 'image'
-              ? 'Creating your image…'
-              : requestMode === 'deep'
-                ? 'Reasoning deeply…'
-                : 'Thinking…',
+            requestMode === 'deep'
+              ? 'Reasoning deeply…'
+              : 'Thinking…',
           status: 'active',
         },
       ],
@@ -1664,12 +1562,12 @@ export default function App() {
               message: text,
               mode: requestMode,
               attachedImage,
-              history: historySnapshot.slice(-10).map((m) => ({
+              history: historySnapshot.slice(-16).map((m) => ({
                 role: m.role,
                 content: m.content,
               })),
               voiceLanguage: userProfile.voiceLanguage,
-              enabledApps: effectiveEnabledApps,
+              enabledApps: userProfile.enabledApps || {},
               activePlan: userProfile.activePlan,
               chatId: originScopeKey,
               clientMessageCount: currentScopedCount,
@@ -1677,7 +1575,8 @@ export default function App() {
             }),
           });
 
-          if (!response.ok || !response.body) {
+          const respContentType = (response.headers.get('content-type') || '').toLowerCase();
+          if (!response.ok || !response.body || respContentType.includes('text/html')) {
             const parsedErr = await safeParseJsonResponse<{
               code?: string;
               title?: string;
@@ -1866,7 +1765,6 @@ export default function App() {
       }
 
       const data = donePayload ?? { replyText: streamedAccumulated || 'Done.' };
-      const actionData = data.action as Record<string, unknown> | undefined;
       const doneImage =
         (data.generatedImage as GeneratedChatImage | undefined) || streamedGeneratedImage;
 
@@ -1883,49 +1781,6 @@ export default function App() {
       const tokenUsage = data.tokenUsage as TokenUsageMetrics | undefined;
       if (tokenUsage && tokenUsage.totalTokens > 0) {
         void recordUserTokenUsage(uid, userProfile, tokenUsage).catch(() => undefined);
-      }
-
-      let builtAction: AgentAction | undefined;
-      if (data.hasAction && actionData) {
-        const baseAction: AgentAction = {
-          id: `act_${Date.now()}`,
-          app: actionData.app as AgentAction['app'],
-          category: actionData.category as AgentAction['category'],
-          actionType: String(actionData.actionType || ''),
-          title: String(actionData.title || ''),
-          target: String(actionData.target || ''),
-          payload: String(actionData.payload || ''),
-          packageName: String(actionData.packageName || ''),
-          uriScheme: String(actionData.uriScheme || ''),
-          riskLevel: (actionData.riskLevel as AgentAction['riskLevel']) ?? 'high',
-          requiresCheckoutStop: Boolean(actionData.requiresCheckoutStop),
-          deliverResultInApp: Boolean(actionData.deliverResultInApp),
-          steps: Array.isArray(actionData.steps)
-            ? (actionData.steps as string[])
-            : [],
-          status:
-            featureKillSwitch.appAutomation58 === false
-              ? 'cancelled'
-              : 'pending_approval',
-        };
-        if (actionData.nativeUriScheme) {
-          baseAction.nativeUriScheme = String(actionData.nativeUriScheme);
-        }
-        if (actionData.webFallbackUrl) {
-          baseAction.webFallbackUrl = String(actionData.webFallbackUrl);
-        }
-        if (actionData.orderSummary && typeof actionData.orderSummary === 'object') {
-          baseAction.orderSummary = actionData.orderSummary as AgentAction['orderSummary'];
-        }
-        if (Array.isArray(actionData.buttonCandidates) && actionData.buttonCandidates.length > 0) {
-          baseAction.buttonCandidates = actionData.buttonCandidates as string[];
-        }
-        if (featureKillSwitch.appAutomation58 === false) {
-          baseAction.executionNote =
-            '58-App Automation module is currently paused by the administrator.';
-        }
-        baseAction.requestedPermissions = buildDefaultPermissions(baseAction);
-        builtAction = baseAction;
       }
 
       let savedMemory: MemorySaveRecord | undefined;
@@ -1978,15 +1833,13 @@ export default function App() {
       }
 
       const finalText = String(data.replyText || streamedAccumulated || 'Done.');
-      let effectiveActionChatId: string = targetChatId || 'ephemeral';
-      let effectiveActionMsgId = await appendChatMessage(
+      await appendChatMessage(
         uid,
         targetChatId,
         {
           role: 'assistant',
           content: finalText,
           modelUsed: data.modelUsed ? String(data.modelUsed) : undefined,
-          action: builtAction,
           memorySaved: savedMemory,
           generatedImage: doneImage,
         },
@@ -2003,16 +1856,10 @@ export default function App() {
             ).catch(() => undefined);
           }
         } else {
-          const savedChat = await handleSaveCurrentChat(
+          await handleSaveCurrentChat(
             typeof data.chatSaveTitle === 'string' ? data.chatSaveTitle : undefined,
             originScopeKey
           );
-          if (savedChat) {
-            effectiveActionChatId = savedChat.chatId;
-            if (savedChat.lastMessageId) {
-              effectiveActionMsgId = savedChat.lastMessageId;
-            }
-          }
         }
       }
 
@@ -2023,89 +1870,14 @@ export default function App() {
         const mappedIntent: InAppNavigationIntent = {
           sheet: typeof ctrl.sheet === 'string' ? (ctrl.sheet as ActiveDrawerSheet) : undefined,
           focusSection:
-            ctrl.focusSection === 'voice' ||
-            ctrl.focusSection === 'android' ||
-            ctrl.focusSection === 'theme'
+            ctrl.focusSection === 'voice' || ctrl.focusSection === 'theme'
               ? ctrl.focusSection
-              : undefined,
-          mediaQuery: typeof ctrl.mediaQuery === 'string' ? ctrl.mediaQuery : undefined,
-          appQuery: typeof ctrl.appName === 'string' ? ctrl.appName : undefined,
-          highlightedApp:
-            typeof ctrl.appName === 'string' ? (ctrl.appName as TargetApp) : undefined,
-          toggleApp:
-            typeof ctrl.appName === 'string' && typeof ctrl.toggleAppEnabled === 'boolean'
-              ? { app: ctrl.appName as TargetApp, enabled: ctrl.toggleAppEnabled }
               : undefined,
           setTheme:
             ctrl.setTheme === 'light' || ctrl.setTheme === 'dark' ? ctrl.setTheme : undefined,
           assistantReply: finalText,
         };
-        if (mappedIntent.setTheme) {
-          setTheme(mappedIntent.setTheme);
-        }
-        if (mappedIntent.toggleApp) {
-          await updateAgentSettingsInCloud(uid, {
-            voiceLanguage: userProfile.voiceLanguage,
-            preferredVoice: userProfile.preferredVoice || DEFAULT_VOICE_ID,
-            securityShieldAlwaysOn: userProfile.securityShieldAlwaysOn,
-            callSecretaryEnabled: userProfile.callSecretaryEnabled,
-            enabledApps: {
-              ...(userProfile.enabledApps || {}),
-              [mappedIntent.toggleApp.app]: mappedIntent.toggleApp.enabled,
-            },
-          });
-        }
-        setSheetFocusSection(mappedIntent.focusSection ?? null);
-        setMediaVaultQuery(mappedIntent.mediaQuery ?? '');
-        setAppControlQuery(mappedIntent.appQuery ?? '');
-        setHighlightedApp(mappedIntent.highlightedApp ?? null);
-        if (mappedIntent.sheet) {
-          setIsLiveVoiceOpen(false);
-          setActiveSheet(mappedIntent.sheet);
-        }
-      }
-
-      if (data.hasCrossAppStep && data.crossAppStep && typeof data.crossAppStep === 'object') {
-        const st = data.crossAppStep as Record<string, unknown>;
-        await executeCrossAppStep(
-          (st.stepType as CrossAppStepIntent['stepType']) || 'scroll_down',
-          {
-            appName: typeof st.appName === 'string' ? (st.appName as TargetApp) : undefined,
-            targetLabel: typeof st.targetLabel === 'string' ? st.targetLabel : undefined,
-            voiceLanguage: userProfile.voiceLanguage || 'hinglish',
-          }
-        );
-        if (!isLiveVoiceOpenRef.current) {
-          speakNarration(finalText, userProfile.voiceLanguage || 'hinglish', true);
-        }
-      }
-
-      if (builtAction && featureKillSwitch.appAutomation58 !== false) {
-        if (userProfile.securityShieldAlwaysOn || builtAction.riskLevel === 'high') {
-          if (currentScopeKeyRef.current === originScopeKey) {
-            setIsLiveVoiceOpen(false);
-            setPendingShield({
-              chatId: effectiveActionChatId,
-              messageId: effectiveActionMsgId,
-              action: builtAction,
-            });
-          }
-        } else {
-          await runApprovedAction(
-            uid,
-            effectiveActionChatId,
-            effectiveActionMsgId,
-            builtAction,
-            {
-              launch_app: true,
-              accessibility_input: true,
-              auto_submit: true,
-              clipboard_handoff: true,
-              deliver_result: Boolean(builtAction.deliverResultInApp),
-            },
-            originScopeKey
-          );
-        }
+        applyInAppControlIntent(mappedIntent);
       }
     } catch (err) {
       const isAbort =
@@ -2124,7 +1896,7 @@ export default function App() {
               generatedImage: streamedGeneratedImage,
             },
             originScopeKey
-          );
+          ).catch(() => undefined);
         }
         return;
       }
@@ -2142,7 +1914,7 @@ export default function App() {
             content: `Error: ${errMessage}`,
           },
           originScopeKey
-        );
+        ).catch(() => undefined);
       }
     } finally {
       sessionActionRef.current = 'Active on Chat';
@@ -2150,322 +1922,42 @@ export default function App() {
     }
   };
 
-  const pauseShort = (ms: number) =>
-    new Promise<void>((resolve) => window.setTimeout(resolve, ms));
-
-  const runApprovedAction = async (
-    uid: string,
-    chatId: string,
-    messageId: string,
-    editedAction: AgentAction,
-    grantedPermissions: Record<string, boolean>,
-    originScopeKey?: string
-  ) => {
-    const scopeKey = originScopeKey || (chatId === 'ephemeral' ? currentScopeKeyRef.current : chatId);
-    // Strictly block disabled apps (either user OFF or Admin Global Master Switch OFF)
-    if (effectiveEnabledApps?.[editedAction.app] === false) {
-      const blockedNote = `Blocked: ${editedAction.app} is disabled in App Control Center.`;
-      await patchMessageActionState(
-        uid,
-        chatId,
-        messageId,
-        {
-          ...editedAction,
-          status: 'cancelled',
-          executionNote: blockedNote,
-        },
-        scopeKey
-      );
-      await appendChatMessage(
-        uid,
-        chatId,
-        {
-          role: 'assistant',
-          content: `${blockedNote} Ensure ${editedAction.app} is turned ON in App Control Center to allow automation.`,
-        },
-        scopeKey
-      );
-      return;
-    }
-
-    const openingNarration =
-      userProfile?.voiceLanguage === 'en-IN'
-        ? `Opening ${editedAction.app} now...`
-        : `Ok sir, ${editedAction.app} khol raha hoon...`;
-    updateScopeInFlight(scopeKey, (curr) => ({
-      isThinking: curr?.isThinking ?? false,
-      streamingReply: curr?.streamingReply ?? null,
-      abortController: curr?.abortController,
-      processingSteps: [
-        { id: `act_${Date.now()}_0`, label: 'Permissions verified…', status: 'done' },
-        { id: `act_${Date.now()}_1`, label: `Accessing ${editedAction.app}…`, status: 'active' },
-      ],
-    }));
-    speakNarration(openingNarration, userProfile?.voiceLanguage || 'hinglish', true);
-
-    await patchMessageActionState(
-      uid,
-      chatId,
-      messageId,
-      {
-        ...editedAction,
-        status: 'running',
-        liveStepIndex: 1,
-        executionNote: openingNarration,
-      },
-      scopeKey
-    );
-
-    await pauseShort(getBridgeCapabilities().isNativeApk ? 280 : 620);
-
-    const preparingNarration = editedAction.requiresCheckoutStop
-      ? `Preparing "${editedAction.payload.slice(0, 36)}" inside ${editedAction.app}…`
-      : `Injecting task inside ${editedAction.app}…`;
-    pushProcessingStep(scopeKey, preparingNarration);
-
-    const activeVoiceLang = userProfile?.voiceLanguage || 'hinglish';
-    await syncNativeAgentSession(activeVoiceLang);
-    if (continuousVoiceHud || getBridgeCapabilities().isNativeApk) {
-      requestNativeAudioPermission();
-      showFloatingHud(editedAction.app, openingNarration);
-    }
-    const execResult = await executeAndroidOSAction(
-      editedAction,
-      grantedPermissions,
-      activeVoiceLang
-    );
-
-    // Pre-Payment & Booking Stop for Food, Grocery, Cabs/Travel, Shopping & UPI:
-    // In Native APK with Accessibility ON, let the service open & assist inside the app
-    // and trigger checkout_ready dynamically when an actual payment/checkout button appears.
-    const nativeAccessibilityHandlesCheckout =
-      execResult.channel === 'android_apk_bridge' && execResult.accessibilityActive;
-    if (
-      execResult.ok &&
-      editedAction.requiresCheckoutStop &&
-      !grantedPermissions._checkoutConfirmed &&
-      !nativeAccessibilityHandlesCheckout &&
-      editedAction.payload.trim().length > 0
-    ) {
-      await pauseShort(300);
-      pushProcessingStep(scopeKey, 'Waiting for user confirmation before payment…');
-      const checkoutPrompt = `Sir, order is ready in ${editedAction.app}. Shall I proceed to payment or do you want to handle it?`;
-      clearScopeInFlight(scopeKey);
-      speakNarration(checkoutPrompt, userProfile?.voiceLanguage || 'hinglish', true);
-
-      const readyAction: AgentAction = {
-        ...editedAction,
-        status: 'checkout_ready',
-        liveStepIndex: Math.max(2, (editedAction.steps?.length ?? 4) - 1),
-        executionChannel: execResult.channel,
-        executionNote: `${execResult.note} Paused safely before payment/booking.`,
-      };
-      await patchMessageActionState(uid, chatId, messageId, readyAction, scopeKey);
-      if (currentScopeKeyRef.current === scopeKey) {
-        setIsLiveVoiceOpen(false);
-        setPendingCheckout({ chatId, messageId, action: readyAction });
-      }
-      return;
-    }
-
-    const shouldDeliverInApp =
-      Boolean(grantedPermissions.deliver_result) ||
-      Boolean(editedAction.deliverResultInApp);
-
-    if (execResult.ok && shouldDeliverInApp) {
-      const workNarration = `Working inside ${editedAction.app}, typing & generating deliverable…`;
-      pushProcessingStep(scopeKey, workNarration);
-
-      await patchMessageActionState(
-        uid,
-        chatId,
-        messageId,
-        {
-          ...editedAction,
-          status: 'running',
-          liveStepIndex: 2,
-          executionChannel: execResult.channel,
-          executionNote: `${execResult.note} Executing task and preparing deliverable…`,
-        },
-        scopeKey
-      );
-
-      try {
-        const res = await fetchWithFirebaseAuth('/api/execute-autonomous-task', {
-          method: 'POST',
-          body: JSON.stringify({
-            app: editedAction.app,
-            payload: editedAction.payload,
-            actionType: editedAction.actionType,
-            activePlan: userProfile?.activePlan || 'free',
-            voiceLanguage: userProfile?.voiceLanguage || 'hinglish',
-          }),
-        });
-        const taskParsed = await safeParseJsonResponse<{
-          code?: string;
-          title?: string;
-          error?: string;
-          mode?: string;
-          artifact?: AgentAction['deliveredArtifact'];
-          capturedOutput?: string;
-        }>(res, '/api/execute-autonomous-task');
-        const taskData = taskParsed.data || {};
-        if (res.status === 503 && taskData?.code === 'APP_SHUTDOWN') {
-          setGlobalKillSwitch((prev) => ({
-            ...prev,
-            appShutdown: true,
-            shutdownTitle:
-              typeof taskData.title === 'string' ? taskData.title : prev.shutdownTitle,
-            shutdownMessage:
-              typeof taskData.error === 'string' ? taskData.error : prev.shutdownMessage,
-          }));
-          throw new Error(taskData.error || 'App temporarily paused for maintenance.');
+  const memoryPulse = useMemo(() => {
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const todayStartMs = startOfToday.getTime();
+    let todayHisabExpenseInr = 0;
+    let todayHisabIncomeInr = 0;
+    let todayHisabCount = 0;
+    for (const entry of hisabEntries) {
+      if ((entry.createdAt || 0) >= todayStartMs) {
+        todayHisabCount += 1;
+        if (entry.type === 'income') {
+          todayHisabIncomeInr += Number(entry.amount || 0);
+        } else {
+          todayHisabExpenseInr += Number(entry.amount || 0);
         }
-        if (!taskParsed.ok) {
-          throw new Error(taskParsed.errorMessage || 'Autonomous task execution failed.');
-        }
-
-        if (taskData.mode === 'app_artifact' && taskData.artifact) {
-          const canSaveCode = featureKillSwitch.codeVault !== false && Boolean(taskData.artifact.htmlCode);
-          if (canSaveCode) {
-            void addCodeSnippet(uid, {
-              title: String(taskData.artifact.title || 'Generated Live App'),
-              language: 'html',
-              code: String(taskData.artifact.htmlCode),
-            }).catch(() => undefined);
-          }
-          const finalAction: AgentAction = {
-            ...editedAction,
-            status: 'executed',
-            liveStepIndex: editedAction.steps.length,
-            executionChannel: execResult.channel,
-            executionNote: canSaveCode
-              ? `${execResult.note} Live app ready in chat & auto-saved to Code Vault.`
-              : `${execResult.note} Live app ready in chat.`,
-            deliveredArtifact: taskData.artifact,
-          };
-
-          clearScopeInFlight(scopeKey);
-          await patchMessageActionState(uid, chatId, messageId, finalAction, scopeKey);
-          await appendChatMessage(
-            uid,
-            chatId,
-            {
-              role: 'assistant',
-              content: `"${taskData.artifact.title}" tayyar hai! ${taskData.artifact.summary} Aap upar "Open Live App" par click karke ise yahin chala sakte hain${canSaveCode ? ' (Code Vault mein automatically save kar diya gaya hai)' : ''}.`,
-            },
-            scopeKey
-          );
-          return;
-        }
-
-        if (taskData.mode === 'text_result' && taskData.capturedOutput) {
-          const finalAction: AgentAction = {
-            ...editedAction,
-            status: 'executed',
-            liveStepIndex: editedAction.steps.length,
-            executionChannel: execResult.channel,
-            executionNote: `${execResult.note} Output delivered inside AI Memory Pass.`,
-            capturedOutput: String(taskData.capturedOutput),
-          };
-          clearScopeInFlight(scopeKey);
-          await patchMessageActionState(uid, chatId, messageId, finalAction, scopeKey);
-          await appendChatMessage(
-            uid,
-            chatId,
-            {
-              role: 'assistant',
-              content: `${editedAction.app} task complete! Result card mein aur yahin deliver kar diya gaya hai:\n\n${taskData.capturedOutput}`,
-            },
-            scopeKey
-          );
-          return;
-        }
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : 'Autonomous delivery failed.';
-        clearScopeInFlight(scopeKey);
-        await patchMessageActionState(
-          uid,
-          chatId,
-          messageId,
-          {
-            ...editedAction,
-            status: 'executed',
-            liveStepIndex: editedAction.steps.length,
-            executionChannel: execResult.channel,
-            executionNote: `${execResult.note} (In-app delivery note: ${errMsg})`,
-          },
-          scopeKey
-        );
-        return;
       }
     }
 
-    const updatedAction: AgentAction = {
-      ...editedAction,
-      status: execResult.ok ? 'executed' : 'failed',
-      liveStepIndex: editedAction.steps.length,
-      executionChannel: execResult.channel,
-      executionNote: execResult.note,
+    const enabledAlarms = alarms
+      .filter((a) => a.enabled && a.timeHHMM)
+      .sort((a, b) => a.timeHHMM.localeCompare(b.timeHHMM));
+    const now = new Date();
+    const nowHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const nextAlarm =
+      enabledAlarms.find((a) => a.timeHHMM >= nowHHMM) || enabledAlarms[0] || null;
+
+    return {
+      todayHisabExpenseInr,
+      todayHisabIncomeInr,
+      todayHisabCount,
+      totalHisabEntriesCount: hisabEntries.length,
+      savedNotesCount: notes.length,
+      activeAlarmsCount: enabledAlarms.length,
+      nextAlarmLabel: nextAlarm ? `${nextAlarm.timeHHMM} · ${nextAlarm.title}` : null,
     };
-
-    clearScopeInFlight(scopeKey);
-    await patchMessageActionState(uid, chatId, messageId, updatedAction, scopeKey);
-    await appendChatMessage(
-      uid,
-      chatId,
-      {
-        role: 'assistant',
-        content: execResult.ok
-          ? `${editedAction.app} approved & running. ${execResult.note}`
-          : `${editedAction.app} dispatch error: ${execResult.note}`,
-      },
-      scopeKey
-    );
-  };
-
-  const handleApproveShield = async (
-    editedPayload: string,
-    grantedPermissions: Record<string, boolean>
-  ) => {
-    if (!pendingShield || !userProfile) return;
-    const { chatId, messageId, action } = pendingShield;
-    setPendingShield(null);
-
-    const editedAction: AgentAction = {
-      ...action,
-      payload: editedPayload,
-      requestedPermissions: action.requestedPermissions?.map((p) => ({
-        ...p,
-        granted: grantedPermissions[p.id] ?? p.granted,
-      })),
-    };
-
-    await runApprovedAction(
-      userProfile.uid,
-      chatId,
-      messageId,
-      editedAction,
-      grantedPermissions
-    );
-  };
-
-  const handleCancelShield = async () => {
-    if (!pendingShield || !userProfile) return;
-    const { chatId, messageId, action } = pendingShield;
-    setPendingShield(null);
-
-    await patchMessageActionState(userProfile.uid, chatId, messageId, {
-      ...action,
-      status: 'cancelled',
-      executionNote: 'Cancelled by user via Security Shield.',
-    });
-
-    await appendChatMessage(userProfile.uid, chatId, {
-      role: 'assistant',
-      content: `Action cancelled via Security Shield. Nothing was dispatched to ${action.app}.`,
-    });
-  };
+  }, [hisabEntries, alarms, notes]);
 
   if (!authReady) {
     return (
@@ -2590,18 +2082,10 @@ export default function App() {
     enabledApps: userProfile.enabledApps || {},
   };
 
-  const safeCallLogs = Array.isArray(callLogs) ? callLogs : [];
-  const flaggedCalls = safeCallLogs.filter(
-    (c) => (c.riskLevel === 'scam' || c.riskLevel === 'suspicious') && !c.dismissedAlert
-  );
-
-  const activeAppCount = UNIVERSAL_APP_REGISTRY.filter(
-    (entry) => effectiveEnabledApps[entry.name] !== false
-  ).length;
-
-  // Immediate reactive alignment: if Firestore userProfile updates activePlan (e.g. Admin Approval), reflect live plan/quota instantly even before /api/subscription/status resolves
+  // Immediate reactive alignment: server-verified Razorpay plans preserve server snapshot; Firestore admin overrides sync live
   const alignedSubscriptionSnapshot: SubscriptionUsageSnapshot | null = subscriptionSnapshot
-    ? subscriptionSnapshot.activePlan === userProfile.activePlan
+    ? subscriptionSnapshot.activePlan === userProfile.activePlan ||
+      (subscriptionSnapshot.activePlan !== 'free' && userProfile.activePlan === 'free')
       ? subscriptionSnapshot
       : (() => {
           const nextPlan = userProfile.activePlan;
@@ -2654,36 +2138,45 @@ export default function App() {
             : quotaSettings.proMonthlyLimit ?? 100) - (userProfile.monthlyMessagesUsed ?? 0)
         )} left`;
 
+  const activityTotalSpendInr = activityHistory.reduce(
+    (sum, item) => (item.status !== 'cancelled' ? sum + (item.amountInr || 0) : sum),
+    0
+  );
+
   const derivedBottomTab: BottomNavTab =
-    activeSheet === 'app-control' || (!activeSheet && activeNavTab === 'automation')
-      ? 'automation'
-      : activeSheet === 'upgrade' || (!activeSheet && activeNavTab === 'profile')
-        ? 'profile'
-        : (!activeSheet && activeNavTab === 'more') ||
-            (activeSheet !== null &&
-              [
-                'media-vault',
-                'code-vault',
-                'hisab-notes',
-                'call-shield',
-                'alarms',
-                'agent-settings',
-              ].includes(activeSheet))
-          ? 'more'
-          : 'chat';
+    activeSheet === 'hisab-notes' ||
+    activeSheet === 'code-vault' ||
+    (!activeSheet && activeNavTab === 'hisab')
+      ? 'hisab'
+      : activeSheet === 'alarms' || (!activeSheet && activeNavTab === 'alarms')
+        ? 'alarms'
+        : activeSheet === 'activity-history' || (!activeSheet && activeNavTab === 'history')
+          ? 'history'
+          : activeSheet === 'upgrade' ||
+              activeSheet === 'agent-settings' ||
+              (!activeSheet && activeNavTab === 'profile')
+            ? 'profile'
+            : 'chat';
+
+  const liveUserProfile: UserProfile = alignedSubscriptionSnapshot
+    ? {
+        ...userProfile,
+        activePlan: alignedSubscriptionSnapshot.activePlan,
+        subscriptionStatus: alignedSubscriptionSnapshot.subscriptionStatus,
+        subscriptionExpiresAt:
+          alignedSubscriptionSnapshot.subscriptionExpiresAt ?? userProfile.subscriptionExpiresAt,
+      }
+    : userProfile;
 
   return (
     <div className="h-dvh w-full cosmic-canvas text-slate-900 dark:text-slate-100 flex overflow-hidden transition-colors">
       <SideDrawer
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
-        user={userProfile}
+        user={liveUserProfile}
         chats={chats}
         activeChatId={activeChatId}
         theme={theme}
-        undismissedScamCount={flaggedCalls.length}
-        activeAppCount={activeAppCount}
-        totalAppCount={UNIVERSAL_APP_REGISTRY.length}
         featureKillSwitch={featureKillSwitch}
         walletCreditsRemaining={walletCreditsRemaining}
         quotaRemainingLabel={quotaRemainingLabel}
@@ -2713,7 +2206,7 @@ export default function App() {
           onNewChat={handleNewChat}
           composerMode={composerMode}
           onChangeComposerMode={setComposerMode}
-          currentPlan={userProfile.activePlan}
+          currentPlan={liveUserProfile.activePlan}
           onOpenUpgrade={() => setActiveSheet('upgrade')}
           onOpenSearchChats={() => {
             setActiveSheet(null);
@@ -2723,8 +2216,36 @@ export default function App() {
 
         <BroadcastAlertBanner
           alert={broadcastAlert}
-          userPlan={userProfile.activePlan}
+          userPlan={liveUserProfile.activePlan}
         />
+
+        {proxyAuthRequired && (
+          <div className="px-4 py-2 bg-rose-500/12 border-b border-rose-500/25 flex items-center justify-between gap-3 text-xs text-rose-800 dark:text-rose-200 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+              <span className="truncate">
+                Backend preview session expired or blocked by browser cookies — reload the page to reconnect cleanly.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 text-white font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Reload Session</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setProxyAuthRequired(false)}
+                className="px-2 py-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
 
         {profileLoadError && (
           <div className="px-4 py-2 bg-amber-500/12 border-b border-amber-500/25 flex items-center justify-between gap-3 text-xs text-amber-800 dark:text-amber-200 shrink-0">
@@ -2794,71 +2315,25 @@ export default function App() {
           <PricingModal
             isOpen
             displayMode="screen"
-            user={userProfile}
+            user={liveUserProfile}
             paymentSettings={paymentSettings}
             pricingSettings={pricingSettings}
             quotaSettings={quotaSettings}
             subscriptionSnapshot={alignedSubscriptionSnapshot}
             subscriptionHistory={subscriptionHistory}
-            userPaymentRequests={userPaymentRequests}
+            onSubscriptionSnapshotUpdated={setSubscriptionSnapshot}
             onRefreshSubscription={refreshSubscriptionStatus}
             onPlanUpdated={handlePlanUpdated}
             onClose={() => setActiveSheet(null)}
           />
-        ) : activeSheet === 'app-control' ? (
-          <AppControlCenterModal
+        ) : activeSheet === 'alarms' || (!activeSheet && activeNavTab === 'alarms') ? (
+          <VoiceAlarmsModal
             isOpen
             displayMode="screen"
             onClose={() => {
               setActiveSheet(null);
-              setAppControlQuery('');
-              setHighlightedApp(null);
+              setActiveNavTab('chat');
             }}
-            settings={currentSettings}
-            masterAppSwitches={appMasterSwitches.apps}
-            initialSearchQuery={appControlQuery}
-            highlightedApp={highlightedApp}
-            onUpdateSettings={async (next) => {
-              await updateAgentSettingsInCloud(userProfile.uid, next);
-            }}
-            onTriggerSampleCommand={(cmd) => {
-              void handleSendMessage(cmd);
-            }}
-          />
-        ) : activeSheet === 'call-shield' ? (
-          <CallSecretaryModal
-            isOpen
-            displayMode="screen"
-            onClose={() => setActiveSheet(null)}
-            ownerName={userProfile.name}
-            voiceLanguage={userProfile.voiceLanguage}
-            callSecretaryEnabled={userProfile.callSecretaryEnabled}
-            onToggleCallSecretary={async (enabled) => {
-              await updateAgentSettingsInCloud(userProfile.uid, {
-                ...currentSettings,
-                callSecretaryEnabled: enabled,
-              });
-            }}
-            callLogs={callLogs}
-            onSaveScreenedCall={async (entry) => {
-              await addCallLog(userProfile.uid, entry);
-            }}
-            onDeleteCallLog={async (id) => {
-              await deleteCallLog(userProfile.uid, id);
-            }}
-            onReportScamCall={async (report) => {
-              await logScamReport({
-                uid: userProfile.uid,
-                userEmail: userProfile.email || '',
-                ...report,
-              });
-            }}
-          />
-        ) : activeSheet === 'alarms' ? (
-          <VoiceAlarmsModal
-            isOpen
-            displayMode="screen"
-            onClose={() => setActiveSheet(null)}
             voiceLanguage={userProfile.voiceLanguage}
             alarms={alarms}
             onAddAlarm={async (alarm) => {
@@ -2879,21 +2354,46 @@ export default function App() {
               await deleteVoiceAlarm(userProfile.uid, id);
             }}
           />
-        ) : activeSheet ? (
+        ) : activeSheet === 'activity-history' || (!activeSheet && activeNavTab === 'history') ? (
+          <ActivityHistoryView
+            entries={activityHistory}
+            isLoading={activityHistoryLoading}
+            errorMessage={activityHistoryError}
+            onRetrySync={() => setActivityRefreshTick((t) => t + 1)}
+            onAddEntry={async (input, options) => {
+              await addActivityHistoryEntry(userProfile.uid, input, options);
+            }}
+            onUpdateStatus={async (activityId, status) => {
+              await updateActivityHistoryEntry(userProfile.uid, activityId, { status });
+            }}
+            onDeleteEntry={async (activityId) => {
+              await deleteActivityHistoryEntry(userProfile.uid, activityId);
+            }}
+            onOpenHisabNotes={() => setActiveSheet('hisab-notes')}
+            onBack={() => {
+              setActiveSheet(null);
+              setActiveNavTab('chat');
+            }}
+          />
+        ) : activeSheet === 'hisab-notes' ||
+          activeSheet === 'code-vault' ||
+          activeSheet === 'agent-settings' ||
+          (!activeSheet && activeNavTab === 'hisab') ? (
           <DrawerFeatureSheet
             displayMode="screen"
-            activeSheet={activeSheet}
+            activeSheet={
+              activeSheet === 'code-vault' || activeSheet === 'agent-settings'
+                ? activeSheet
+                : 'hisab-notes'
+            }
             focusSection={sheetFocusSection}
-            initialMediaQuery={mediaVaultQuery}
             featureKillSwitch={featureKillSwitch}
             onClose={() => {
               setActiveSheet(null);
               setSheetFocusSection(null);
-              setMediaVaultQuery('');
-            }}
-            onOpenAppControl={() => {
-              setSheetFocusSection(null);
-              setActiveSheet('app-control');
+              if (activeNavTab === 'hisab') {
+                setActiveNavTab('chat');
+              }
             }}
             theme={theme}
             onSetTheme={setTheme}
@@ -2903,19 +2403,6 @@ export default function App() {
             }}
             onDeleteCode={async (id) => {
               await deleteCodeSnippet(userProfile.uid, id);
-            }}
-            mediaItems={mediaItems}
-            onUploadMedia={async (file, title, summary, onProgress) => {
-              await uploadMediaFileToVault(
-                userProfile.uid,
-                file,
-                title,
-                summary,
-                onProgress
-              );
-            }}
-            onDeleteMedia={async (item) => {
-              await deleteMediaItem(userProfile.uid, item);
             }}
             hisabEntries={hisabEntries}
             onAddHisab={async (item) => {
@@ -2935,9 +2422,6 @@ export default function App() {
             onUpdateSettings={async (next) => {
               await updateAgentSettingsInCloud(userProfile.uid, next);
             }}
-            onTriggerCommandFromSheet={(cmd) => {
-              handleSendMessage(cmd);
-            }}
           />
         ) : activeNavTab === 'search' ? (
           <SearchChatsView
@@ -2949,58 +2433,17 @@ export default function App() {
             onNewChat={handleNewChat}
             onBack={() => setActiveNavTab('chat')}
           />
-        ) : activeNavTab === 'automation' ? (
-          <AppControlCenterModal
-            isOpen
-            displayMode="screen"
-            onClose={() => {
-              setActiveNavTab('chat');
-              setAppControlQuery('');
-              setHighlightedApp(null);
-            }}
-            settings={currentSettings}
-            masterAppSwitches={appMasterSwitches.apps}
-            initialSearchQuery={appControlQuery}
-            highlightedApp={highlightedApp}
-            onUpdateSettings={async (next) => {
-              await updateAgentSettingsInCloud(userProfile.uid, next);
-            }}
-            onTriggerSampleCommand={(cmd) => {
-              void handleSendMessage(cmd);
-            }}
-          />
         ) : activeNavTab === 'profile' ? (
           <ProfileView
-            user={userProfile}
+            user={liveUserProfile}
             quotaSettings={quotaSettings}
             subscriptionSnapshot={alignedSubscriptionSnapshot}
             walletCreditsRemaining={walletCreditsRemaining}
-            activeAppCount={activeAppCount}
-            totalAppCount={UNIVERSAL_APP_REGISTRY.length}
+            activityHistoryCount={activityHistory.length}
             onRefreshSubscription={refreshSubscriptionStatus}
             onOpenSheet={setActiveSheet}
             onSwitchAccount={handleSwitchAccount}
             onSignOut={handleSignOut}
-            onBack={() => setActiveNavTab('chat')}
-          />
-        ) : activeNavTab === 'more' ? (
-          <MoreHubView
-            theme={theme}
-            onSetTheme={setTheme}
-            currentPlan={userProfile.activePlan}
-            chatsCount={chats.length}
-            activeAppCount={activeAppCount}
-            totalAppCount={UNIVERSAL_APP_REGISTRY.length}
-            mediaCount={mediaItems.length}
-            codeCount={codeSnippets.length}
-            hisabCount={hisabEntries.length}
-            notesCount={notes.length}
-            callLogsCount={callLogs.length}
-            undismissedScamCount={flaggedCalls.length}
-            activeAlarmsCount={alarms.filter((a) => a.enabled).length}
-            featureKillSwitch={featureKillSwitch}
-            onOpenSearchChats={() => setActiveNavTab('search')}
-            onOpenSheet={setActiveSheet}
             onBack={() => setActiveNavTab('chat')}
           />
         ) : (
@@ -3015,16 +2458,24 @@ export default function App() {
             voiceLanguage={userProfile.voiceLanguage}
             preferredVoice={userProfile.preferredVoice || DEFAULT_VOICE_ID}
             userName={userProfile.name}
-            currentPlan={userProfile.activePlan}
+            currentPlan={liveUserProfile.activePlan}
             quotaRemainingLabel={quotaRemainingLabel}
             featureKillSwitch={featureKillSwitch}
             quotaError={quotaError}
             onDismissQuotaError={() => setQuotaError(null)}
             onOpenUpgrade={() => setActiveSheet('upgrade')}
-            onOpenAppControl={() => setActiveSheet('app-control')}
             onOpenHisabNotes={() => setActiveSheet('hisab-notes')}
-            onOpenCallShield={() => setActiveSheet('call-shield')}
             onOpenVoiceAlarms={() => setActiveSheet('alarms')}
+            onOpenActivityHistory={() => setActiveSheet('activity-history')}
+            activityHistoryCount={activityHistory.length}
+            activityTotalSpendInr={activityTotalSpendInr}
+            todayHisabExpenseInr={memoryPulse.todayHisabExpenseInr}
+            todayHisabIncomeInr={memoryPulse.todayHisabIncomeInr}
+            todayHisabCount={memoryPulse.todayHisabCount}
+            totalHisabEntriesCount={memoryPulse.totalHisabEntriesCount}
+            savedNotesCount={memoryPulse.savedNotesCount}
+            nextAlarmLabel={memoryPulse.nextAlarmLabel}
+            activeAlarmsCount={memoryPulse.activeAlarmsCount}
             onOpenLiveVoice={() => {
               if (featureKillSwitch.liveVoiceMode !== false) {
                 setIsLiveVoiceOpen(true);
@@ -3032,20 +2483,6 @@ export default function App() {
             }}
             onSendMessage={handleSendMessage}
             onStopGenerating={() => handleStopGenerating(currentScopeKey)}
-            onOpenShieldForAction={(action, messageId) => {
-              setPendingShield({
-                chatId: activeChatId || 'ephemeral',
-                messageId,
-                action,
-              });
-            }}
-            onOpenCheckoutForAction={(action, messageId) => {
-              setPendingCheckout({
-                chatId: activeChatId || 'ephemeral',
-                messageId,
-                action,
-              });
-            }}
           />
         )}
 
@@ -3054,12 +2491,8 @@ export default function App() {
           onSelectTab={(tab) => {
             setActiveSheet(null);
             setSheetFocusSection(null);
-            setAppControlQuery('');
-            setHighlightedApp(null);
-            setMediaVaultQuery('');
             setActiveNavTab(tab);
           }}
-          alertBadgeCount={flaggedCalls.length}
         />
       </div>
 
@@ -3092,79 +2525,7 @@ export default function App() {
 
       <AnnouncementPopupModal
         banner={popupBanner}
-        userPlan={userProfile.activePlan}
-      />
-
-      <SecurityShieldModal
-        action={pendingShield?.action ?? null}
-        onApprove={handleApproveShield}
-        onCancel={handleCancelShield}
-      />
-
-      <CheckoutStopModal
-        action={pendingCheckout?.action ?? null}
-        onProceedToPayment={async () => {
-          if (!pendingCheckout) return;
-          const { chatId, messageId, action } = pendingCheckout;
-          setPendingCheckout(null);
-          try {
-            await executeAndroidOSAction(action, {
-              launch_app: true,
-              accessibility_input: false,
-              auto_submit: false,
-              clipboard_handoff: true,
-            });
-            await patchMessageActionState(userProfile.uid, chatId, messageId, {
-              ...action,
-              status: 'executed',
-              liveStepIndex: action.steps.length,
-              executionNote: `Confirmed by user: handed off cleanly to ${action.app} payment screen.`,
-            });
-            await appendChatMessage(userProfile.uid, chatId, {
-              role: 'assistant',
-              content: `Approved! ${action.app} payment/booking screen open kar di gayi hai.`,
-            });
-          } catch (err) {
-            console.warn('[CheckoutStopModal] proceed failed:', err);
-          }
-        }}
-        onHandleMyself={async () => {
-          if (!pendingCheckout) return;
-          const { chatId, messageId, action } = pendingCheckout;
-          setPendingCheckout(null);
-          try {
-            await patchMessageActionState(userProfile.uid, chatId, messageId, {
-              ...action,
-              status: 'executed',
-              liveStepIndex: action.steps.length,
-              executionNote: `Handed over to user to complete payment manually inside ${action.app}.`,
-            });
-            await appendChatMessage(userProfile.uid, chatId, {
-              role: 'assistant',
-              content: `Thik hai sir, ${action.app} ka order aapke liye ready hai. Aap khud payment complete kar sakte hain.`,
-            });
-          } catch (err) {
-            console.warn('[CheckoutStopModal] manual handoff failed:', err);
-          }
-        }}
-        onCancelOrder={async () => {
-          if (!pendingCheckout) return;
-          const { chatId, messageId, action } = pendingCheckout;
-          setPendingCheckout(null);
-          try {
-            await patchMessageActionState(userProfile.uid, chatId, messageId, {
-              ...action,
-              status: 'cancelled',
-              executionNote: `Cancelled before payment by user.`,
-            });
-            await appendChatMessage(userProfile.uid, chatId, {
-              role: 'assistant',
-              content: `${action.app} order payment se pehle safely cancel kar diya gaya hai.`,
-            });
-          } catch (err) {
-            console.warn('[CheckoutStopModal] cancel failed:', err);
-          }
-        }}
+        userPlan={liveUserProfile.activePlan}
       />
 
       <RingingAlarmOverlay
@@ -3198,49 +2559,6 @@ export default function App() {
             });
           } catch (err) {
             console.warn('[RingingAlarmOverlay] snooze failed:', err);
-          }
-        }}
-      />
-
-      <AgentPauseModal
-        pausePrompt={pausePrompt}
-        onUpdateApp={() => {
-          if (!pausePrompt) return;
-          openPlayStoreForApp(pausePrompt.packageName);
-          setPausePrompt(null);
-        }}
-        onHandleMyself={() => {
-          if (!pausePrompt) return;
-          const { chatId, messageId } = pausePrompt;
-          const targetMsg = messagesRef.current.find((m) => m.id === messageId);
-          setPausePrompt(null);
-          if (targetMsg?.action) {
-            void runApprovedAction(
-              userProfile.uid,
-              chatId,
-              messageId,
-              targetMsg.action,
-              {
-                launch_app: true,
-                accessibility_input: true,
-                auto_submit: true,
-                clipboard_handoff: true,
-                deliver_result: Boolean(targetMsg.action.deliverResultInApp),
-              }
-            );
-          }
-        }}
-        onCancel={async () => {
-          if (!pausePrompt) return;
-          const { chatId, messageId } = pausePrompt;
-          const targetMsg = messagesRef.current.find((m) => m.id === messageId);
-          setPausePrompt(null);
-          if (targetMsg?.action) {
-            await patchMessageActionState(userProfile.uid, chatId, messageId, {
-              ...targetMsg.action,
-              status: 'cancelled',
-              executionNote: 'Workflow cancelled after app update/UI pause prompt.',
-            });
           }
         }}
       />

@@ -1,35 +1,39 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
-  Check,
-  Crown,
-  X,
-  Loader2,
-  AlertCircle,
-  QrCode,
-  Clock,
-  CheckCircle2,
-  XCircle,
-  RefreshCw,
   Calendar,
+  Check,
+  CheckCircle2,
+  Clock,
+  CreditCard,
+  Crown,
+  FlaskConical,
   Gauge,
   History,
+  Loader2,
+  AlertCircle,
+  RefreshCw,
+  X,
+  XCircle,
 } from 'lucide-react';
 import {
   PERMANENT_PAID_MONTHLY_QUOTAS,
   PERMANENT_PLAN_PRICES_INR,
   PLAN_CATALOG,
 } from '../lib/plans';
-import { fetchWithFirebaseAuth, safeParseJsonResponse } from '../lib/apiClient';
-import { buildUpiPaymentUri } from '../lib/androidBridge';
-import { UpiQrPaymentPanel, type UpiIntentSession } from './UpiQrPaymentPanel';
+import {
+  fetchRazorpayPublicConfig,
+  fetchUserRazorpayOrders,
+} from '../lib/razorpayCheckout';
+import { RazorpayCheckoutPanel } from './RazorpayCheckoutPanel';
 import type {
   PaymentSettingsConfig,
-  PaymentVerificationRequest,
   PlanTier,
   PricingSettingsConfig,
   QuotaSettingsConfig,
+  RazorpayOrderRecord,
+  RazorpayPublicConfig,
   SubscriptionHistoryEntry,
   SubscriptionUsageSnapshot,
   UserProfile,
@@ -44,13 +48,14 @@ interface PricingModalProps {
   quotaSettings?: QuotaSettingsConfig;
   subscriptionSnapshot?: SubscriptionUsageSnapshot | null;
   subscriptionHistory?: SubscriptionHistoryEntry[];
-  userPaymentRequests: PaymentVerificationRequest[];
+  onSubscriptionSnapshotUpdated?: (snapshot: SubscriptionUsageSnapshot) => void;
   onRefreshSubscription?: () => Promise<void> | void;
   onPlanUpdated: (
     plan: PlanTier,
     orderId: string,
     paymentId: string,
-    status: 'verified' | 'downgraded'
+    status: 'verified' | 'downgraded',
+    meta?: { amountInr?: number; paymentMethod?: string }
   ) => Promise<void>;
   onClose: () => void;
 }
@@ -86,25 +91,50 @@ export const PricingModal: React.FC<PricingModalProps> = ({
   quotaSettings,
   subscriptionSnapshot,
   subscriptionHistory = [],
-  userPaymentRequests,
+  onSubscriptionSnapshotUpdated,
   onRefreshSubscription,
   onPlanUpdated,
   onClose,
 }) => {
   const [processingPlan, setProcessingPlan] = useState<PlanTier | null>(null);
-  const [activeUpiSession, setActiveUpiSession] = useState<UpiIntentSession | null>(null);
-  const [submittedNotice, setSubmittedNotice] = useState(false);
+  const [checkoutTarget, setCheckoutTarget] = useState<{
+    plan: Exclude<PlanTier, 'free'>;
+    isRenewal: boolean;
+    promoCode?: string;
+  } | null>(null);
+  const [gatewayConfig, setGatewayConfig] = useState<RazorpayPublicConfig | null>(null);
+  const [recentOrders, setRecentOrders] = useState<RazorpayOrderRecord[]>([]);
+  const [verifiedBanner, setVerifiedBanner] = useState('');
   const [error, setError] = useState('');
   const [refreshingStatus, setRefreshingStatus] = useState(false);
 
+  const loadGatewayAndOrders = useCallback(async () => {
+    try {
+      const [cfgRes, ordersRes] = await Promise.allSettled([
+        fetchRazorpayPublicConfig(),
+        fetchUserRazorpayOrders(),
+      ]);
+      if (cfgRes.status === 'fulfilled') {
+        setGatewayConfig(cfgRes.value);
+      }
+      if (ordersRes.status === 'fulfilled') {
+        setRecentOrders(ordersRes.value);
+      }
+    } catch {
+      // Non-fatal hydration failure; Checkout panel surfaces specific errors on pay
+    }
+  }, []);
+
   useEffect(() => {
     if (!isOpen) {
-      setActiveUpiSession(null);
+      setCheckoutTarget(null);
       setProcessingPlan(null);
-      setSubmittedNotice(false);
+      setVerifiedBanner('');
       setError('');
+      return;
     }
-  }, [isOpen]);
+    void loadGatewayAndOrders();
+  }, [isOpen, loadGatewayAndOrders]);
 
   const effectivePlan: PlanTier = subscriptionSnapshot?.activePlan ?? user.activePlan;
   const effectiveStatus =
@@ -131,153 +161,39 @@ export const PricingModal: React.FC<PricingModalProps> = ({
   const getLivePriceLabel = (tierId: PlanTier): string =>
     `₹${getPermanentPriceInr(tierId).toLocaleString('en-IN')}`;
 
-  const safePaymentRequests = Array.isArray(userPaymentRequests) ? userPaymentRequests : [];
   const safeSubscriptionHistory = Array.isArray(subscriptionHistory) ? subscriptionHistory : [];
-  const latestRequest = safePaymentRequests[0] ?? null;
-  const pendingRequestForPlan = (targetPlan: Exclude<PlanTier, 'free'>) =>
-    safePaymentRequests.find(
-      (r) => r.status === 'pending' && r.requestedPlan === targetPlan
-    ) ?? null;
+  const paymentsGloballyEnabled =
+    gatewayConfig?.paymentsEnabled ?? paymentSettings.paymentsEnabled;
 
-  const buildFallbackUpiSession = (
+  const startPaidCheckout = (
     targetPlan: Exclude<PlanTier, 'free'>,
-    isRenewal: boolean
-  ): UpiIntentSession | null => {
-    const cleanVpa = (paymentSettings.upiVpa || '').trim();
-    if (!cleanVpa || cleanVpa.length < 3 || cleanVpa.includes('YOUR_UPI_ID')) {
-      return null;
-    }
-    const cleanMerchant = (paymentSettings.merchantName || 'AI Memory Pass').trim();
-    const amountInr = getPermanentPriceInr(targetPlan);
-    const suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
-    const transactionRef = `AMP_UPI_${targetPlan.toUpperCase()}_${Date.now()}_${suffix}`;
-    const planLabel = targetPlan === 'ultra' ? 'Ultra Pro' : 'Pro';
-    const upiUri = buildUpiPaymentUri({
-      vpa: cleanVpa,
-      merchantName: cleanMerchant,
-      amountInr,
-      transactionNote: `${planLabel} ${isRenewal ? 'Renewal' : 'Subscription'}`,
-      transactionRef,
-    });
-    return {
-      plan: targetPlan,
-      amountInr,
-      amountFormatted: amountInr.toFixed(2),
-      modelId: PLAN_CATALOG[targetPlan].modelId,
-      upiVpa: cleanVpa,
-      merchantName: cleanMerchant,
-      isPlaceholderVpa: false,
-      transactionRef,
-      upiUri,
-      isRenewal,
-    };
-  };
-
-  const startPaidCheckout = async (
-    targetPlan: Exclude<PlanTier, 'free'>,
-    isRenewal: boolean
+    isRenewal: boolean,
+    promoCode?: string
   ) => {
-    if (processingPlan) return;
     setError('');
-    setSubmittedNotice(false);
-    setProcessingPlan(targetPlan);
-
-    try {
-      if (!paymentSettings.paymentsEnabled) {
-        throw new Error(
-          'Payments are temporarily paused by the administrator. Free plan remains available.'
-        );
-      }
-
-      const existingPending = pendingRequestForPlan(targetPlan);
-      if (existingPending) {
-        throw new Error(
-          `${PLAN_CATALOG[targetPlan].name} के लिए आपकी एक UPI रिक्वेस्ट (Ref: ${existingPending.transactionRef}) पहले से Pending Verification में है। Admin वेरिफाई होते ही प्लान और कोटा अपने आप अपडेट हो जाएगा।`
-        );
-      }
-
-      let serverResult: Awaited<ReturnType<typeof safeParseJsonResponse<UpiIntentSession>>> | null =
-        null;
-      try {
-        const res = await fetchWithFirebaseAuth('/api/payments/upi-intent', {
-          method: 'POST',
-          body: JSON.stringify({
-            plan: targetPlan,
-            isRenewal,
-          }),
-        });
-        serverResult = await safeParseJsonResponse<UpiIntentSession>(
-          res,
-          '/api/payments/upi-intent'
-        );
-      } catch (networkErr) {
-        console.warn('[DirectUPI] Network error reaching /api/payments/upi-intent:', networkErr);
-        const fallbackSession = buildFallbackUpiSession(targetPlan, isRenewal);
-        if (fallbackSession) {
-          setActiveUpiSession(fallbackSession);
-          return;
-        }
-        throw new Error(
-          'Network error reaching payment server. Please check your internet connection and retry.'
-        );
-      }
-
-      if (serverResult.ok && serverResult.data?.upiUri) {
-        setActiveUpiSession({
-          ...serverResult.data,
-          isRenewal,
-        });
-        return;
-      }
-
-      // If backend returned an explicit authorization/policy/validation error JSON, surface it
-      if (
-        serverResult.data &&
-        !serverResult.isEmpty &&
-        !serverResult.isHtml &&
-        (serverResult.status === 400 ||
-          serverResult.status === 401 ||
-          serverResult.status === 403)
-      ) {
-        throw new Error(serverResult.errorMessage || 'Unable to start UPI payment.');
-      }
-
-      // Empty HTTP response, HTML proxy page, or transient 5xx: fall back safely to Firestore paymentSettings
-      const fallbackSession = buildFallbackUpiSession(targetPlan, isRenewal);
-      if (fallbackSession) {
-        console.warn(
-          '[DirectUPI] Falling back to Firestore paymentSettings after backend response issue:',
-          serverResult.errorMessage
-        );
-        setActiveUpiSession(fallbackSession);
-        return;
-      }
-
-      throw new Error(
-        serverResult.errorMessage || 'Unable to generate Direct UPI link. Please try again.'
+    setVerifiedBanner('');
+    if (!paymentsGloballyEnabled) {
+      setError(
+        'Paid upgrades are temporarily paused by the administrator. Free plan remains available.'
       );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to start checkout.');
-    } finally {
-      setProcessingPlan(null);
+      return;
     }
+    setCheckoutTarget({ plan: targetPlan, isRenewal, promoCode });
   };
 
   const handlePlanButtonClick = async (targetPlan: PlanTier) => {
     if (processingPlan) return;
 
-    // Renew current paid tier (+30 days)
     if (targetPlan !== 'free' && targetPlan === effectivePlan) {
-      await startPaidCheckout(targetPlan, true);
+      startPaidCheckout(targetPlan, true);
       return;
     }
 
     if (targetPlan === effectivePlan) return;
 
     setError('');
-    setSubmittedNotice(false);
+    setVerifiedBanner('');
 
-    // Downgrade to permanent Free plan activates immediately
     if (targetPlan === 'free') {
       setProcessingPlan('free');
       try {
@@ -296,8 +212,7 @@ export const PricingModal: React.FC<PricingModalProps> = ({
       return;
     }
 
-    // Paid upgrade (Free -> Pro, Free -> Ultra Pro, or Pro -> Ultra Pro)
-    await startPaidCheckout(targetPlan, false);
+    startPaidCheckout(targetPlan, false);
   };
 
   const getButtonLabel = (tierId: PlanTier) => {
@@ -307,7 +222,7 @@ export const PricingModal: React.FC<PricingModalProps> = ({
     if (tierId === effectivePlan) {
       return `Renew ${PLAN_CATALOG[tierId].name} (${getLivePriceLabel(tierId)})`;
     }
-    return `Upgrade via UPI (${getLivePriceLabel(tierId)})`;
+    return `Upgrade via Razorpay (${getLivePriceLabel(tierId)})`;
   };
 
   const freeDailyCap =
@@ -351,6 +266,7 @@ export const PricingModal: React.FC<PricingModalProps> = ({
       : 0;
 
   const isScreenMode = displayMode === 'screen';
+  const latestOrder = recentOrders[0] ?? null;
 
   const pricingBody = (
     <div
@@ -377,20 +293,28 @@ export const PricingModal: React.FC<PricingModalProps> = ({
             </button>
           )}
           <div className="min-w-0">
-            <h2
-              id="pricing-modal-title"
-              className="font-display text-xl sm:text-2xl font-semibold text-slate-900 dark:text-slate-100"
-            >
-              {activeUpiSession
-                ? activeUpiSession.isRenewal
-                  ? 'Renew Subscription via UPI & QR'
-                  : 'Direct UPI & QR Payment'
-                : 'Subscription & Usage'}
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2
+                id="pricing-modal-title"
+                className="font-display text-xl sm:text-2xl font-semibold text-slate-900 dark:text-slate-100"
+              >
+                {checkoutTarget
+                  ? checkoutTarget.isRenewal
+                    ? 'Renew Subscription with Razorpay'
+                    : 'Razorpay Secure Checkout'
+                  : 'Subscription & Usage'}
+              </h2>
+              {gatewayConfig?.mode === 'sandbox' && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-[10px] font-mono font-semibold text-amber-700 dark:text-amber-300">
+                  <FlaskConical className="w-3 h-3" />
+                  TEST MODE
+                </span>
+              )}
+            </div>
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-              {activeUpiSession
-                ? 'Pay directly with GPay, PhonePe, Paytm, BHIM, or scan the UPI QR code. Plan activates after verified payment.'
-                : 'View your live quota usage, expiry date, and upgrade or renew anytime via verified UPI.'}
+              {checkoutTarget
+                ? 'Pay securely using UPI Apps, Cards, Netbanking, or Wallets via Razorpay.'
+                : 'View your live quota usage, expiry date, and upgrade or renew anytime via Razorpay.'}
             </p>
           </div>
         </div>
@@ -406,7 +330,7 @@ export const PricingModal: React.FC<PricingModalProps> = ({
         )}
       </div>
 
-      {!activeUpiSession && (
+      {!checkoutTarget && (
         <div className="mt-5 rounded-2xl cosmic-card cosmic-card-glow p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
@@ -463,6 +387,7 @@ export const PricingModal: React.FC<PricingModalProps> = ({
                     setRefreshingStatus(true);
                     try {
                       await onRefreshSubscription();
+                      await loadGatewayAndOrders();
                     } finally {
                       setRefreshingStatus(false);
                     }
@@ -479,8 +404,8 @@ export const PricingModal: React.FC<PricingModalProps> = ({
               {effectivePlan !== 'free' && (
                 <button
                   type="button"
-                  disabled={Boolean(processingPlan) || !paymentSettings.paymentsEnabled}
-                  onClick={() => void startPaidCheckout(effectivePlan, true)}
+                  disabled={Boolean(processingPlan) || !paymentsGloballyEnabled}
+                  onClick={() => startPaidCheckout(effectivePlan, true)}
                   className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
                 >
                   Renew (+30 Days)
@@ -489,7 +414,6 @@ export const PricingModal: React.FC<PricingModalProps> = ({
             </div>
           </div>
 
-          {/* Live Quota Progress Bars */}
           <div
             className={`grid grid-cols-1 ${
               dailyLimit !== null ? 'sm:grid-cols-2' : ''
@@ -570,7 +494,7 @@ export const PricingModal: React.FC<PricingModalProps> = ({
         </div>
       )}
 
-      {!paymentSettings.paymentsEnabled && (
+      {!paymentsGloballyEnabled && (
         <div className="mt-4 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-400/30 p-3.5 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
           <span>
@@ -579,51 +503,61 @@ export const PricingModal: React.FC<PricingModalProps> = ({
         </div>
       )}
 
-      {submittedNotice && (
+      {verifiedBanner && (
         <div className="mt-4 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 p-3.5 text-xs text-emerald-800 dark:text-emerald-200 flex items-start gap-2.5">
           <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
-          <span>
-            पेमेंट रिक्वेस्ट सबमिट हो गई है! वेरिफिकेशन (Admin Approval) पूरा होते ही आपका प्लान और मैसेज कोटा बिना पेज रीलोड किए तुरंत अपडेट हो जाएगा।
-          </span>
+          <span>{verifiedBanner}</span>
         </div>
       )}
 
-      {!activeUpiSession && latestRequest && (
+      {!checkoutTarget && latestOrder && !verifiedBanner && (
         <div
-          className={`mt-4 rounded-xl border p-3.5 text-xs flex items-start justify-between gap-3 ${
-            latestRequest.status === 'pending'
-              ? 'bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-400/30 text-amber-900 dark:text-amber-200'
-              : latestRequest.status === 'approved'
-                ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-900 dark:text-emerald-200'
-                : 'bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/30 text-rose-900 dark:text-rose-200'
+          className={`mt-4 rounded-xl border p-3.5 text-xs flex flex-wrap items-center justify-between gap-3 ${
+            latestOrder.status === 'paid'
+              ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-900 dark:text-emerald-200'
+              : latestOrder.status === 'failed' || latestOrder.status === 'cancelled'
+                ? 'bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/30 text-rose-900 dark:text-rose-200'
+                : 'bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-400/30 text-amber-900 dark:text-amber-200'
           }`}
         >
           <div className="flex items-start gap-2.5 min-w-0">
-            {latestRequest.status === 'pending' ? (
-              <Clock className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-            ) : latestRequest.status === 'approved' ? (
+            {latestOrder.status === 'paid' ? (
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
-            ) : (
+            ) : latestOrder.status === 'failed' || latestOrder.status === 'cancelled' ? (
               <XCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+            ) : (
+              <Clock className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
             )}
             <div className="min-w-0">
               <p className="font-semibold">
-                {latestRequest.status === 'pending'
-                  ? `Pending Verification · ${PLAN_CATALOG[latestRequest.requestedPlan].name} (₹${latestRequest.amountInr})`
-                  : latestRequest.status === 'approved'
-                    ? `Verified & Activated · ${PLAN_CATALOG[latestRequest.requestedPlan].name}`
-                    : `Request Rejected · ${PLAN_CATALOG[latestRequest.requestedPlan].name}`}
+                Last Order · {PLAN_CATALOG[latestOrder.requestedPlan].name} (₹
+                {latestOrder.finalAmountInr}) ·{' '}
+                <span className="uppercase">{latestOrder.status}</span>
               </p>
               <p className="mt-0.5 font-mono text-[11px] opacity-85 truncate">
-                {latestRequest.utrNumber &&
-                latestRequest.utrNumber !== 'UPI_INTENT_PENDING' &&
-                latestRequest.utrNumber !== 'SCREENSHOT_ATTACHED'
-                  ? `UTR: ${latestRequest.utrNumber} · `
-                  : 'Direct UPI · '}
-                Ref: {latestRequest.transactionRef}
+                Order: {latestOrder.orderId}
+                {latestOrder.paymentId ? ` · Pay: ${latestOrder.paymentId}` : ''}
+                {latestOrder.failureReason ? ` · ${latestOrder.failureReason}` : ''}
               </p>
             </div>
           </div>
+
+          {(latestOrder.status === 'failed' || latestOrder.status === 'cancelled') && (
+            <button
+              type="button"
+              onClick={() =>
+                startPaidCheckout(
+                  latestOrder.requestedPlan,
+                  effectivePlan === latestOrder.requestedPlan,
+                  latestOrder.promoCode
+                )
+              }
+              className="min-h-[32px] px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>Retry</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -634,16 +568,39 @@ export const PricingModal: React.FC<PricingModalProps> = ({
         </div>
       )}
 
-      {activeUpiSession ? (
-        <UpiQrPaymentPanel
-          session={activeUpiSession}
+      {checkoutTarget ? (
+        <RazorpayCheckoutPanel
+          plan={checkoutTarget.plan}
+          isRenewal={checkoutTarget.isRenewal}
           user={user}
-          paymentSettings={paymentSettings}
-          onBack={() => setActiveUpiSession(null)}
-          onSubmitted={() => {
-            setActiveUpiSession(null);
-            setSubmittedNotice(true);
+          gatewayConfig={gatewayConfig}
+          initialPromoCode={checkoutTarget.promoCode}
+          onBack={() => setCheckoutTarget(null)}
+          onOrderRecorded={(order) => {
+            if (!order) return;
+            setRecentOrders((prev) => {
+              const filtered = prev.filter((o) => o.orderId !== order.orderId);
+              return [order, ...filtered];
+            });
+          }}
+          onPaymentVerified={({ order, subscription, message }) => {
+            setCheckoutTarget(null);
+            setVerifiedBanner(message);
+            if (subscription) {
+              onSubscriptionSnapshotUpdated?.(subscription);
+            }
+            void onPlanUpdated(
+              order.requestedPlan,
+              order.orderId,
+              order.paymentId || '',
+              'verified',
+              {
+                amountInr: Number(order.finalAmountInr ?? order.baseAmountInr ?? 0),
+                paymentMethod: order.paymentMethod || 'UPI',
+              }
+            );
             void onRefreshSubscription?.();
+            void loadGatewayAndOrders();
           }}
         />
       ) : (
@@ -654,8 +611,7 @@ export const PricingModal: React.FC<PricingModalProps> = ({
               const isActive = effectivePlan === tierId;
               const isBusy = processingPlan === tierId;
               const isPaidTier = tierId !== 'free';
-              const disabledPayment =
-                isPaidTier && !paymentSettings.paymentsEnabled;
+              const disabledPayment = isPaidTier && !paymentsGloballyEnabled;
               const isDisabled =
                 Boolean(processingPlan) ||
                 disabledPayment ||
@@ -749,7 +705,7 @@ export const PricingModal: React.FC<PricingModalProps> = ({
                         <Loader2 className="w-4 h-4 animate-spin" />
                       ) : (
                         <>
-                          {isPaidTier && <QrCode className="w-4 h-4 shrink-0" />}
+                          {isPaidTier && <CreditCard className="w-4 h-4 shrink-0" />}
                           <span>{getButtonLabel(tier.id)}</span>
                         </>
                       )}
@@ -760,20 +716,95 @@ export const PricingModal: React.FC<PricingModalProps> = ({
             })}
           </div>
 
-          {/* Subscription & Payment History */}
-          {(safeSubscriptionHistory.length > 0 || safePaymentRequests.length > 0) && (
+          {/* Recent Razorpay Transactions */}
+          {recentOrders.length > 0 && (
             <div className="mt-6 rounded-2xl cosmic-card p-4 sm:p-5 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <CreditCard className="w-4 h-4 text-cyan-500" />
+                  <span>Recent Razorpay Transactions</span>
+                </h3>
+                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                  {recentOrders.length} order(s)
+                </span>
+              </div>
+
+              <div className="divide-y divide-slate-200/80 dark:divide-blue-400/10 max-h-56 overflow-y-auto">
+                {recentOrders.map((ord) => (
+                  <div
+                    key={ord.orderId}
+                    className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium text-slate-900 dark:text-slate-100 flex flex-wrap items-center gap-1.5">
+                        <span>
+                          {PLAN_CATALOG[ord.requestedPlan].name} (₹{ord.finalAmountInr})
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono uppercase font-semibold ${
+                            ord.status === 'paid'
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              : ord.status === 'refunded'
+                                ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300'
+                                : ord.status === 'failed' || ord.status === 'cancelled'
+                                  ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {ord.status}
+                        </span>
+                        {ord.paymentMethod && (
+                          <span className="text-[10px] font-mono uppercase text-slate-500 dark:text-slate-400">
+                            · {ord.paymentMethod}
+                          </span>
+                        )}
+                      </p>
+                      <p className="mt-0.5 font-mono text-[11px] text-slate-600 dark:text-slate-400 truncate">
+                        {ord.orderId}
+                        {ord.paymentId ? ` · ${ord.paymentId}` : ''}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {(ord.status === 'failed' || ord.status === 'cancelled') && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            startPaidCheckout(
+                              ord.requestedPlan,
+                              effectivePlan === ord.requestedPlan,
+                              ord.promoCode
+                            )
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold cursor-pointer"
+                        >
+                          Retry
+                        </button>
+                      )}
+                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                        {formatDateTimeShort(ord.createdAt)}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Subscription Lifecycle History */}
+          {safeSubscriptionHistory.length > 0 && (
+            <div className="mt-4 rounded-2xl cosmic-card p-4 sm:p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                   <History className="w-4 h-4 text-amber-500 dark:text-amber-400" />
-                  <span>Subscription &amp; Payment History</span>
+                  <span>Subscription Lifecycle History</span>
                 </h3>
                 <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                   {safeSubscriptionHistory.length} event(s)
                 </span>
               </div>
 
-              <div className="divide-y divide-slate-200/80 dark:divide-blue-400/10 max-h-52 overflow-y-auto">
+              <div className="divide-y divide-slate-200/80 dark:divide-blue-400/10 max-h-48 overflow-y-auto">
                 {safeSubscriptionHistory.map((ev) => (
                   <div
                     key={ev.id}
@@ -784,9 +815,9 @@ export const PricingModal: React.FC<PricingModalProps> = ({
                         {ev.action.replace(/_/g, ' ')} · {ev.plan.toUpperCase()}
                         {ev.amountInr > 0 ? ` (₹${ev.amountInr})` : ''}
                       </p>
-                      {ev.note && (
+                      {(ev.note || ev.orderId || ev.paymentId) && (
                         <p className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
-                          {ev.note}
+                          {ev.note || `${ev.orderId || ''} ${ev.paymentId || ''}`.trim()}
                         </p>
                       )}
                     </div>
@@ -798,31 +829,6 @@ export const PricingModal: React.FC<PricingModalProps> = ({
                     </div>
                   </div>
                 ))}
-
-                {safeSubscriptionHistory.length === 0 &&
-                  safePaymentRequests.map((req) => (
-                    <div
-                      key={req.id}
-                      className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <p className="font-medium text-slate-900 dark:text-slate-100">
-                          {PLAN_CATALOG[req.requestedPlan].name} (₹{req.amountInr}) ·{' '}
-                          <span className="uppercase">{req.status}</span>
-                        </p>
-                        <p className="text-[11px] font-mono text-slate-600 dark:text-slate-400 truncate">
-                          {req.utrNumber &&
-                          req.utrNumber !== 'UPI_INTENT_PENDING' &&
-                          req.utrNumber !== 'SCREENSHOT_ATTACHED'
-                            ? `UTR: ${req.utrNumber}`
-                            : `Direct UPI · ${req.transactionRef}`}
-                        </p>
-                      </div>
-                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                        {formatDateTimeShort(req.createdAt)}
-                      </span>
-                    </div>
-                  ))}
               </div>
             </div>
           )}

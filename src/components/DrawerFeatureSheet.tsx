@@ -7,15 +7,6 @@ import {
   Check,
   Plus,
   Trash2,
-  Send,
-  Video,
-  Image as ImageIcon,
-  Mic,
-  ShieldCheck,
-  Upload,
-  ExternalLink,
-  Smartphone,
-  Loader2,
   Sun,
   Moon,
   Volume2,
@@ -24,16 +15,8 @@ import {
   Database,
   Search,
   Pencil,
+  Loader2,
 } from 'lucide-react';
-import {
-  getBridgeCapabilities,
-  openAndroidAccessibilitySettings,
-  openAndroidAppDetailsSettings,
-  openAndroidBatterySettings,
-  openAndroidCallScreeningSettings,
-  requestNativeAudioPermission,
-  runSafeBridgeSelfTest,
-} from '../lib/androidBridge';
 import { apiUrl, fetchWithFirebaseAuth, safeParseJsonResponse } from '../lib/apiClient';
 import {
   auth,
@@ -54,35 +37,23 @@ import {
   type CodeSnippet,
   type FeatureKillSwitchConfig,
   type HisabEntry,
-  type MediaItem,
   type NoteEntry,
 } from '../types';
-import { UNIVERSAL_APP_REGISTRY } from '../lib/appRegistry';
 
 interface DrawerFeatureSheetProps {
   activeSheet: Exclude<
     ActiveDrawerSheet,
-    'upgrade' | 'app-control' | 'call-shield' | 'alarms'
+    'upgrade' | 'alarms' | 'activity-history'
   >;
   displayMode?: 'modal' | 'screen';
-  focusSection?: 'voice' | 'android' | 'theme' | null;
-  initialMediaQuery?: string;
+  focusSection?: 'voice' | 'theme' | null;
   featureKillSwitch?: FeatureKillSwitchConfig;
   onClose: () => void;
-  onOpenAppControl: () => void;
   theme: ThemeMode;
   onSetTheme: (mode: ThemeMode) => void;
   codeSnippets: CodeSnippet[];
   onAddCode: (item: { title: string; language: string; code: string }) => Promise<void>;
   onDeleteCode: (id: string) => Promise<void>;
-  mediaItems: MediaItem[];
-  onUploadMedia: (
-    file: File,
-    title: string,
-    summary: string,
-    onProgress: (pct: number) => void
-  ) => Promise<void>;
-  onDeleteMedia: (item: MediaItem) => Promise<void>;
   hisabEntries: HisabEntry[];
   onAddHisab: (item: {
     title: string;
@@ -96,7 +67,6 @@ interface DrawerFeatureSheetProps {
   onDeleteNote: (id: string) => Promise<void>;
   settings: AgentSettings;
   onUpdateSettings: (next: AgentSettings) => Promise<void>;
-  onTriggerCommandFromSheet: (command: string) => void;
 }
 
 const formatINR = (amount: number) =>
@@ -110,18 +80,13 @@ export const DrawerFeatureSheet: React.FC<DrawerFeatureSheetProps> = ({
   activeSheet,
   displayMode = 'modal',
   focusSection = null,
-  initialMediaQuery = '',
   featureKillSwitch,
   onClose,
-  onOpenAppControl,
   theme,
   onSetTheme,
   codeSnippets,
   onAddCode,
   onDeleteCode,
-  mediaItems,
-  onUploadMedia,
-  onDeleteMedia,
   hisabEntries,
   onAddHisab,
   onDeleteHisab,
@@ -130,18 +95,13 @@ export const DrawerFeatureSheet: React.FC<DrawerFeatureSheetProps> = ({
   onDeleteNote,
   settings,
   onUpdateSettings,
-  onTriggerCommandFromSheet,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [hisabTab, setHisabTab] = useState<'hisab' | 'notes'>('hisab');
   const [actionError, setActionError] = useState('');
   const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
-  const [mediaFilterQuery, setMediaFilterQuery] = useState(initialMediaQuery);
-  const [mediaTypeFilter, setMediaTypeFilter] = useState<'all' | 'image' | 'video' | 'audio'>('all');
-  const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>({});
 
   const safeCodeSnippets = Array.isArray(codeSnippets) ? codeSnippets : [];
-  const safeMediaItems = Array.isArray(mediaItems) ? mediaItems : [];
   const safeHisabEntries = Array.isArray(hisabEntries) ? hisabEntries : [];
   const safeNotes = Array.isArray(notes) ? notes : [];
 
@@ -154,22 +114,6 @@ export const DrawerFeatureSheet: React.FC<DrawerFeatureSheetProps> = ({
   const [replaceOriginalOnEdit, setReplaceOriginalOnEdit] = useState(true);
   const [codeSearchQuery, setCodeSearchQuery] = useState('');
   const [codeLangFilter, setCodeLangFilter] = useState<string>('all');
-
-  // Android phone bridge safe test state
-  const [isTestingBridge, setIsTestingBridge] = useState(false);
-  const [bridgeTestResult, setBridgeTestResult] = useState<{
-    ok: boolean;
-    channel: string;
-    note: string;
-  } | null>(null);
-
-  // Media Vault Storage upload
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [mediaTitle, setMediaTitle] = useState('');
-  const [mediaSummary, setMediaSummary] = useState('');
-  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
-  const [showAddMedia, setShowAddMedia] = useState(false);
 
   // Hisab form & filters
   const [hisabTitle, setHisabTitle] = useState('');
@@ -202,7 +146,6 @@ export const DrawerFeatureSheet: React.FC<DrawerFeatureSheetProps> = ({
   const [isCheckingHealth, setIsCheckingHealth] = useState(false);
 
   const voiceSectionRef = useRef<HTMLDivElement>(null);
-  const androidSectionRef = useRef<HTMLDivElement>(null);
   const themeSectionRef = useRef<HTMLDivElement>(null);
 
   const runHealthDiagnostics = async () => {
@@ -244,8 +187,6 @@ export const DrawerFeatureSheet: React.FC<DrawerFeatureSheetProps> = ({
     }
   };
 
-  const bridgeCaps = getBridgeCapabilities();
-
   const stopVoicePreview = () => {
     if (previewAudioRef.current) {
       previewAudioRef.current.pause();
@@ -257,18 +198,11 @@ export const DrawerFeatureSheet: React.FC<DrawerFeatureSheetProps> = ({
   };
 
   useEffect(() => {
-    if (activeSheet === 'media-vault') {
-      setMediaFilterQuery(initialMediaQuery || '');
-    }
-  }, [activeSheet, initialMediaQuery]);
-
-  useEffect(() => {
     setActionError('');
     setEditingSnippetId(null);
     setReplaceOriginalOnEdit(true);
     setCodeSearchQuery('');
     setCodeLangFilter('all');
-    setMediaTypeFilter('all');
     setHisabFilter('all');
     setHisabSearchQuery('');
     setNoteSearchQuery('');
@@ -278,11 +212,7 @@ export const DrawerFeatureSheet: React.FC<DrawerFeatureSheetProps> = ({
       void runHealthDiagnostics();
       if (focusSection) {
         const targetRef =
-          focusSection === 'voice'
-            ? voiceSectionRef
-            : focusSection === 'android'
-              ? androidSectionRef
-              : themeSectionRef;
+          focusSection === 'voice' ? voiceSectionRef : themeSectionRef;
         window.setTimeout(() => {
           targetRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }, 160);
@@ -353,14 +283,13 @@ export const DrawerFeatureSheet: React.FC<DrawerFeatureSheetProps> = ({
   const sheetTitle: Record<
     Exclude<
       ActiveDrawerSheet,
-      'upgrade' | 'app-control' | 'call-shield' | 'alarms' | null
+      'upgrade' | 'alarms' | 'activity-history' | null
     >,
     string
   > = {
     'code-vault': 'Code Vault',
-    'media-vault': 'Media Vault',
     'hisab-notes': 'Auto-Hisab & Personal Notes',
-    'agent-settings': 'Agent Status & Settings',
+    'agent-settings': 'Voice, Appearance & Cloud Health',
   };
 
   const totalSpent = safeHisabEntries
@@ -370,11 +299,6 @@ export const DrawerFeatureSheet: React.FC<DrawerFeatureSheetProps> = ({
     .filter((e) => e.type === 'income')
     .reduce((acc, e) => acc + (Number(e.amount) || 0), 0);
   const netBalance = totalIncome - totalSpent;
-
-  const safeEnabledApps = settings?.enabledApps || {};
-  const activeAppsCount = UNIVERSAL_APP_REGISTRY.filter(
-    (item) => safeEnabledApps[item.name] !== false
-  ).length;
 
   const runGuardedSettingsUpdate = async (next: AgentSettings, key: string) => {
     if (busyActionKey) return;
@@ -410,18 +334,6 @@ export const DrawerFeatureSheet: React.FC<DrawerFeatureSheetProps> = ({
       (snippet.title || '').toLowerCase().includes(q) ||
       (snippet.language || '').toLowerCase().includes(q) ||
       (snippet.code || '').toLowerCase().includes(q)
-    );
-  });
-
-  const filteredMediaItems = safeMediaItems.filter((item) => {
-    const typeMatch = mediaTypeFilter === 'all' || item.mediaType === mediaTypeFilter;
-    if (!typeMatch) return false;
-    const q = mediaFilterQuery.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      (item.title || '').toLowerCase().includes(q) ||
-      (item.summary || '').toLowerCase().includes(q) ||
-      (item.mediaType || '').toLowerCase().includes(q)
     );
   });
 
@@ -498,7 +410,6 @@ export const DrawerFeatureSheet: React.FC<DrawerFeatureSheetProps> = ({
         }
       >
         {((activeSheet === 'code-vault' && featureKillSwitch?.codeVault === false) ||
-          (activeSheet === 'media-vault' && featureKillSwitch?.mediaVault === false) ||
           (activeSheet === 'hisab-notes' && featureKillSwitch?.autoHisab === false)) && (
           <div className="rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-400/30 p-3 text-xs text-amber-800 dark:text-amber-200">
             This module is temporarily paused by the administrator. Existing encrypted items remain read-only.
@@ -654,7 +565,7 @@ export const DrawerFeatureSheet: React.FC<DrawerFeatureSheetProps> = ({
                   />
                 </div>
                 {availableLanguages.length > 1 && (
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                  <div className="inline-flex items-center gap-1 p-1 rounded-xl cosmic-card overflow-x-auto max-w-full">
                     {(['all', ...availableLanguages] as string[]).map((lang) => {
                       const active = codeLangFilter === lang;
                       return (
@@ -662,10 +573,10 @@ export const DrawerFeatureSheet: React.FC<DrawerFeatureSheetProps> = ({
                           key={lang}
                           type="button"
                           onClick={() => setCodeLangFilter(lang)}
-                          className={`min-h-[30px] px-3 py-1 rounded-full text-[11px] font-medium whitespace-nowrap border transition-colors cursor-pointer ${
+                          className={`min-h-[34px] px-3 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
                             active
-                              ? 'bg-gradient-to-r from-blue-600 to-cyan-500 text-white border-transparent'
-                              : 'cosmic-card text-slate-600 dark:text-slate-300 hover:border-cyan-400/40'
+                              ? 'bg-gradient-to-r from-blue-600 to-cyan-500 text-white shadow-xs'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                           }`}
                         >
                           {lang === 'all' ? 'All Languages' : lang}
@@ -771,267 +682,6 @@ export const DrawerFeatureSheet: React.FC<DrawerFeatureSheetProps> = ({
           </>
         )}
 
-        {/* MEDIA VAULT */}
-        {activeSheet === 'media-vault' && (
-          <>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-xs text-slate-600 dark:text-slate-400">
-                {safeMediaItems.length} files · Firebase Storage
-              </p>
-              <button
-                type="button"
-                onClick={() => setShowAddMedia((v) => !v)}
-                className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 text-white text-xs font-semibold shadow-sm hover:opacity-95 flex items-center gap-1.5 cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>{showAddMedia ? 'Close Upload' : 'Upload File'}</span>
-              </button>
-            </div>
-
-            {showAddMedia && (
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (uploadProgress !== null) return;
-                  if (!selectedFile) {
-                    setActionError('Choose an image, video, or audio file to upload.');
-                    return;
-                  }
-                  setActionError('');
-                  setUploadProgress(0);
-                  try {
-                    await onUploadMedia(
-                      selectedFile,
-                      mediaTitle.trim() || selectedFile.name,
-                      mediaSummary.trim(),
-                      (pct) => setUploadProgress(pct)
-                    );
-                    setSelectedFile(null);
-                    setMediaTitle('');
-                    setMediaSummary('');
-                    setUploadProgress(null);
-                    setShowAddMedia(false);
-                  } catch (err) {
-                    setUploadProgress(null);
-                    setActionError(
-                      err instanceof Error ? err.message : 'Firebase Storage upload failed.'
-                    );
-                  }
-                }}
-                className="rounded-2xl cosmic-card cosmic-card-glow p-4 space-y-3"
-              >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*,video/*,audio/*"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0] || null;
-                    setSelectedFile(file);
-                    if (file && !mediaTitle) setMediaTitle(file.name);
-                  }}
-                  className="block w-full text-xs text-slate-600 dark:text-slate-400 file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-medium file:bg-slate-200 dark:file:bg-[#131d3b] file:text-slate-900 dark:file:text-slate-100 hover:file:bg-slate-300 dark:hover:file:bg-[#1b2852] cursor-pointer"
-                />
-                <input
-                  type="text"
-                  value={mediaTitle}
-                  onChange={(e) => setMediaTitle(e.target.value)}
-                  placeholder="Title for this media asset"
-                  className="w-full rounded-xl bg-white dark:bg-[#070b18] border border-slate-300 dark:border-blue-400/20 px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-cyan-500"
-                />
-                <input
-                  type="text"
-                  value={mediaSummary}
-                  onChange={(e) => setMediaSummary(e.target.value)}
-                  placeholder="Caption / YouTube description notes..."
-                  className="w-full rounded-xl bg-white dark:bg-[#070b18] border border-slate-300 dark:border-blue-400/20 px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-cyan-500"
-                />
-                {uploadProgress !== null && (
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-xs text-slate-600 dark:text-slate-400">
-                      <span>Uploading to Firebase Storage…</span>
-                      <span className="font-mono tabular-nums">{uploadProgress}%</span>
-                    </div>
-                    <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
-                      <div
-                        className="h-full bg-gradient-to-r from-blue-500 to-cyan-400 transition-all"
-                        style={{ width: `${uploadProgress}%` }}
-                      />
-                    </div>
-                  </div>
-                )}
-                <button
-                  type="submit"
-                  disabled={uploadProgress !== null}
-                  className="min-h-[42px] px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 text-white text-xs font-semibold hover:opacity-95 cursor-pointer disabled:opacity-60 flex items-center gap-2"
-                >
-                  {uploadProgress !== null && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>Upload to Media Vault</span>
-                </button>
-              </form>
-            )}
-
-            {safeMediaItems.length > 0 && (
-              <div className="space-y-2.5">
-                <div className="relative">
-                  <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={mediaFilterQuery}
-                    onChange={(e) => setMediaFilterQuery(e.target.value)}
-                    placeholder="Filter saved photos & media (title, description)..."
-                    className="w-full min-h-[40px] pl-10 pr-3 rounded-xl bg-white dark:bg-[#070b18] border border-slate-200 dark:border-blue-400/20 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-cyan-500"
-                  />
-                </div>
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                  {(
-                    [
-                      { id: 'all', label: 'All Media' },
-                      { id: 'image', label: 'Images' },
-                      { id: 'video', label: 'Videos' },
-                      { id: 'audio', label: 'Audio' },
-                    ] as const
-                  ).map((chip) => (
-                    <button
-                      key={chip.id}
-                      type="button"
-                      onClick={() => setMediaTypeFilter(chip.id)}
-                      className={`min-h-[30px] px-3 py-1 rounded-full text-[11px] font-medium whitespace-nowrap border transition-colors cursor-pointer ${
-                        mediaTypeFilter === chip.id
-                          ? 'bg-gradient-to-r from-blue-600 to-cyan-500 text-white border-transparent'
-                          : 'cosmic-card text-slate-600 dark:text-slate-300 hover:border-cyan-400/40'
-                      }`}
-                    >
-                      {chip.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {safeMediaItems.length === 0 ? (
-              <div className="rounded-2xl cosmic-card p-8 text-center">
-                <p className="text-sm text-slate-600 dark:text-slate-400">
-                  No media files uploaded yet. Upload videos, images, or audio to Firebase Storage.
-                </p>
-              </div>
-            ) : filteredMediaItems.length === 0 ? (
-              <div className="rounded-2xl cosmic-card p-8 text-center">
-                <p className="text-sm text-slate-600 dark:text-slate-400">
-                  No media items match your current filter.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {filteredMediaItems.map((item) => {
-                  const showImageThumb =
-                    item.mediaType === 'image' &&
-                    Boolean(item.downloadUrl) &&
-                    !failedImageIds[item.id];
-                  return (
-                    <div
-                      key={item.id}
-                      className="rounded-2xl cosmic-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                    >
-                      <div className="flex items-start gap-3 min-w-0">
-                        {showImageThumb ? (
-                          <a
-                            href={item.downloadUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="w-14 h-14 rounded-xl overflow-hidden border border-slate-200 dark:border-blue-400/20 bg-slate-100 dark:bg-[#070b18] shrink-0"
-                          >
-                            <img
-                              src={item.downloadUrl}
-                              referrerPolicy="no-referrer"
-                              alt={item.title}
-                              onError={() =>
-                                setFailedImageIds((prev) => ({ ...prev, [item.id]: true }))
-                              }
-                              className="w-full h-full object-cover"
-                            />
-                          </a>
-                        ) : (
-                          <div className="w-12 h-12 rounded-xl bg-blue-500/10 border border-blue-400/20 flex items-center justify-center shrink-0">
-                            {item.mediaType === 'video' ? (
-                              <Video className="w-5 h-5 text-blue-600 dark:text-cyan-300" />
-                            ) : item.mediaType === 'image' ? (
-                              <ImageIcon className="w-5 h-5 text-blue-600 dark:text-cyan-300" />
-                            ) : (
-                              <Mic className="w-5 h-5 text-blue-600 dark:text-cyan-300" />
-                            )}
-                          </div>
-                        )}
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
-                            {item.title}
-                          </p>
-                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 capitalize">
-                            {item.mediaType}
-                            {item.sizeBytes
-                              ? ` · ${(item.sizeBytes / (1024 * 1024)).toFixed(2)} MB`
-                              : ''}
-                          </p>
-                          {item.summary && (
-                            <p className="text-xs text-slate-700 dark:text-slate-300 mt-1.5 leading-relaxed">
-                              {item.summary}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-                        <a
-                          href={item.downloadUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          aria-label="Open stored media"
-                          className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl cosmic-card text-slate-700 dark:text-slate-200 hover:border-cyan-400/50"
-                        >
-                          <ExternalLink className="w-4 h-4" />
-                        </a>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClose();
-                            onTriggerCommandFromSheet(
-                              `Upload "${item.title}" to YouTube with description: ${item.summary}`
-                            );
-                          }}
-                          className="min-h-[40px] px-3 py-1.5 rounded-xl cosmic-card text-xs font-medium text-slate-900 dark:text-slate-100 hover:border-cyan-400/50 flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                        >
-                          <Send className="w-3.5 h-3.5 text-cyan-500" />
-                          <span>Post via Agent</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyActionKey === `del-media-${item.id}`}
-                          onClick={async () => {
-                            if (busyActionKey) return;
-                            setBusyActionKey(`del-media-${item.id}`);
-                            setActionError('');
-                            try {
-                              await onDeleteMedia(item);
-                            } catch (err) {
-                              setActionError(
-                                err instanceof Error ? err.message : 'Failed to delete media file.'
-                              );
-                            } finally {
-                              setBusyActionKey(null);
-                            }
-                          }}
-                          aria-label="Delete media item"
-                          className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-slate-200/70 dark:hover:bg-white/[0.06] cursor-pointer disabled:opacity-50"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </>
-        )}
 
         {/* AUTO-HISAB & PERSONAL NOTES */}
         {activeSheet === 'hisab-notes' && (
@@ -1160,16 +810,16 @@ export const DrawerFeatureSheet: React.FC<DrawerFeatureSheetProps> = ({
                         className="w-full min-h-[38px] pl-9 pr-3 rounded-xl bg-white dark:bg-[#070b18] border border-slate-200 dark:border-blue-400/20 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-cyan-500"
                       />
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="inline-flex items-center gap-1 p-1 rounded-xl cosmic-card">
                       {(['all', 'income', 'expense'] as const).map((f) => (
                         <button
                           key={f}
                           type="button"
                           onClick={() => setHisabFilter(f)}
-                          className={`min-h-[34px] px-3 py-1 rounded-full text-[11px] font-medium capitalize border transition-colors cursor-pointer ${
+                          className={`min-h-[34px] px-3 py-1 rounded-lg text-[11px] font-medium capitalize transition-colors whitespace-nowrap cursor-pointer ${
                             hisabFilter === f
-                              ? 'bg-gradient-to-r from-blue-600 to-cyan-500 text-white border-transparent'
-                              : 'cosmic-card text-slate-600 dark:text-slate-300 hover:border-cyan-400/40'
+                              ? 'bg-gradient-to-r from-blue-600 to-cyan-500 text-white shadow-xs'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                           }`}
                         >
                           {f}
@@ -1430,7 +1080,7 @@ export const DrawerFeatureSheet: React.FC<DrawerFeatureSheetProps> = ({
                       Firebase, Firestore &amp; Backend Health
                     </p>
                     <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-                      Every chat, note, Auto-Hisab entry, code snippet, voice alarm, call log, and shared or generated photo auto-saves to Firebase &amp; Firestore.
+                      Every chat, note, Auto-Hisab entry, code snippet, and voice alarm syncs automatically to Firebase &amp; Firestore.
                     </p>
                   </div>
                 </div>
@@ -1438,7 +1088,7 @@ export const DrawerFeatureSheet: React.FC<DrawerFeatureSheetProps> = ({
                   type="button"
                   disabled={isCheckingHealth}
                   onClick={() => void runHealthDiagnostics()}
-                  className="min-h-[32px] px-2.5 py-1 rounded-lg cosmic-card text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-cyan-400/50 flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                  className="min-h-[36px] px-3 py-1 rounded-lg cosmic-card text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-cyan-400/50 flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3 h-3 ${isCheckingHealth ? 'animate-spin' : ''}`} />
                   <span>Check</span>
@@ -1484,153 +1134,6 @@ export const DrawerFeatureSheet: React.FC<DrawerFeatureSheetProps> = ({
                       : 'Checking…'}
                   </p>
                 </div>
-              </div>
-            </div>
-
-            {/* Native Android APK, OEM Permissions & Safe Phone Test Flow */}
-            <div
-              ref={androidSectionRef}
-              className={`rounded-2xl cosmic-card p-4 space-y-4 transition-all ${
-                focusSection === 'android' ? 'cosmic-card-glow ring-2 ring-cyan-400/35' : ''
-              }`}
-            >
-              <div className="flex items-start gap-3">
-                <Smartphone className="w-5 h-5 text-blue-600 dark:text-cyan-300 mt-0.5 shrink-0" />
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                      Android Phone Readiness ({bridgeCaps.platform})
-                    </p>
-                    <span
-                      className={`text-[11px] font-semibold px-2 py-0.5 rounded-md ${
-                        bridgeCaps.isNativeApk
-                          ? bridgeCaps.accessibilityEnabled
-                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                          : 'bg-sky-500/15 text-sky-700 dark:text-cyan-300'
-                      }`}
-                    >
-                      {bridgeCaps.isNativeApk
-                        ? bridgeCaps.accessibilityEnabled
-                          ? 'APK Bridge + Accessibility ON'
-                          : 'APK Ready · Enable Accessibility'
-                        : 'Web / PWA Deep-Link Mode'}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-                    3-Layer API-Free OS Bridge: 0 third-party app API keys needed. Native APK unlocks hands-free Accessibility typing &amp; clicking; browsers &amp; iOS launch via Universal Deep Links + Clipboard.
-                  </p>
-                </div>
-              </div>
-
-              {/* Permission Shortcuts (Native APK) + OEM Guide */}
-              <div className="rounded-xl bg-white dark:bg-[#070b18] border border-slate-200 dark:border-blue-400/15 p-3 space-y-2.5">
-                <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                  Phone Permissions &amp; OEM Setup (Vivo / Samsung / Xiaomi)
-                </p>
-
-                {bridgeCaps.hasNativeWebViewBridge ? (
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => openAndroidAccessibilitySettings()}
-                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-semibold cursor-pointer"
-                    >
-                      Accessibility Service
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openAndroidCallScreeningSettings()}
-                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.08] dark:hover:bg-white/[0.12] text-slate-800 dark:text-slate-100 text-xs font-medium cursor-pointer"
-                    >
-                      Call Screening Role
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openAndroidBatterySettings()}
-                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.08] dark:hover:bg-white/[0.12] text-slate-800 dark:text-slate-100 text-xs font-medium cursor-pointer"
-                    >
-                      Battery Unrestricted
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openAndroidAppDetailsSettings()}
-                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.08] dark:hover:bg-white/[0.12] text-slate-800 dark:text-slate-100 text-xs font-medium cursor-pointer"
-                    >
-                      App Info &amp; AutoStart
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => requestNativeAudioPermission()}
-                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.08] dark:hover:bg-white/[0.12] text-slate-800 dark:text-slate-100 text-xs font-medium cursor-pointer"
-                    >
-                      Microphone Permission
-                    </button>
-                  </div>
-                ) : (
-                  <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                    Permission shortcuts activate automatically inside the installed Android APK.
-                  </p>
-                )}
-
-                <ul className="text-[11px] text-slate-600 dark:text-slate-400 space-y-1 list-disc pl-4 leading-relaxed">
-                  <li>
-                    <strong>Vivo / iQOO (FuntouchOS / OriginOS):</strong> Enable <em>AI Memory Pass</em> in <strong>Accessibility</strong>, turn ON <strong>Autostart</strong> + set Battery to <strong>Unrestricted / High Background Power</strong>, and allow <em>Restricted Settings</em> (App Info ⋮ menu) if Android 13+ blocks Accessibility sideload toggle.
-                  </li>
-                  <li>
-                    <strong>Samsung / Pixel / Xiaomi:</strong> Turn ON <strong>Accessibility → Installed Apps → AI Memory Pass</strong>, set Battery to <strong>Unrestricted</strong>, and assign <strong>Caller ID &amp; Spam app</strong> for Call Secretary.
-                  </li>
-                </ul>
-              </div>
-
-              {/* Safe Test Flow */}
-              <div className="rounded-xl bg-white dark:bg-[#070b18] border border-slate-200 dark:border-blue-400/15 p-3 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                    Safe OS Bridge Test (Stops Before Payment)
-                  </p>
-                  <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                </div>
-                <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                  Tests opening the target app with clipboard prefill only (auto-submit OFF + Pre-Payment Stop Guard enforced so nothing is ordered or paid).
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  {(['Zomato', 'Ola', 'WhatsApp'] as const).map((appTarget) => (
-                    <button
-                      key={appTarget}
-                      type="button"
-                      disabled={isTestingBridge}
-                      onClick={async () => {
-                        setIsTestingBridge(true);
-                        setBridgeTestResult(null);
-                        try {
-                          const res = await runSafeBridgeSelfTest(appTarget);
-                          setBridgeTestResult({
-                            ok: res.ok,
-                            channel: res.channel,
-                            note: res.note,
-                          });
-                        } finally {
-                          setIsTestingBridge(false);
-                        }
-                      }}
-                      className="min-h-[34px] px-3 py-1.5 rounded-lg cosmic-card text-slate-800 dark:text-slate-100 text-xs font-medium hover:border-cyan-400/50 cursor-pointer disabled:opacity-50"
-                    >
-                      Test {appTarget}
-                    </button>
-                  ))}
-                </div>
-                {bridgeTestResult && (
-                  <p
-                    className={`text-[11px] leading-relaxed rounded-lg px-2.5 py-2 ${
-                      bridgeTestResult.ok
-                        ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
-                        : 'bg-rose-50 dark:bg-rose-500/10 text-rose-800 dark:text-rose-300'
-                    }`}
-                  >
-                    [{bridgeTestResult.channel}] {bridgeTestResult.note}
-                  </p>
-                )}
               </div>
             </div>
 
@@ -1777,71 +1280,6 @@ export const DrawerFeatureSheet: React.FC<DrawerFeatureSheetProps> = ({
                   );
                 })}
               </div>
-            </div>
-
-            {/* Security Shield Toggle */}
-            <div className="rounded-2xl cosmic-card p-4 flex items-center justify-between gap-4">
-              <div className="flex items-start gap-3">
-                <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
-                <div>
-                  <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                    Human-in-the-Loop Security Shield
-                  </p>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                    Require &ldquo;Shall I proceed?&rdquo; confirmation before firing Android Intents.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={settings.securityShieldAlwaysOn}
-                disabled={busyActionKey === 'settings-shield'}
-                onClick={() =>
-                  void runGuardedSettingsUpdate(
-                    {
-                      ...settings,
-                      securityShieldAlwaysOn: !settings.securityShieldAlwaysOn,
-                    },
-                    'settings-shield'
-                  )
-                }
-                className={`w-12 h-7 rounded-full p-1 transition-all cursor-pointer shrink-0 disabled:opacity-60 ${
-                  settings.securityShieldAlwaysOn
-                    ? 'bg-emerald-500 shadow-[0_0_12px_rgba(16,185,129,0.45)]'
-                    : 'bg-slate-300 dark:bg-[#1e293b]'
-                }`}
-              >
-                <span
-                  className={`block w-5 h-5 rounded-full bg-white transition-transform ${
-                    settings.securityShieldAlwaysOn
-                      ? 'translate-x-5'
-                      : 'translate-x-0'
-                  }`}
-                />
-              </button>
-            </div>
-
-            {/* Universal 58-App Control Hub Shortcut */}
-            <div className="rounded-2xl cosmic-card p-4 flex items-center justify-between gap-4">
-              <div>
-                <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                  Universal App Control Center
-                </p>
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                  {activeAppsCount} of {UNIVERSAL_APP_REGISTRY.length} daily apps active (Food, Grocery, Cabs, Shopping, UPI &amp; AI).
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenAppControl();
-                }}
-                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 text-white text-xs font-semibold shrink-0 cursor-pointer hover:opacity-95"
-              >
-                Manage Apps
-              </button>
             </div>
           </div>
         )}

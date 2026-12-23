@@ -1,4 +1,4 @@
-import type { PaymentVerificationRequest, UserProfile } from '../types';
+import type { RazorpayOrderRecord, UserProfile } from '../types';
 
 function escapeCsvCell(value: unknown): string {
   const str = String(value ?? '');
@@ -88,41 +88,53 @@ export function downloadUsersCsv(users: UserProfile[]): void {
   triggerCsvDownload(`ai_memory_pass_users_${todayStamp()}.csv`, headers, rows);
 }
 
-export function downloadPaymentsCsv(requests: PaymentVerificationRequest[]): void {
+export function downloadRazorpayPaymentsCsv(orders: RazorpayOrderRecord[]): void {
   const headers = [
-    'Request ID',
+    'Order ID',
+    'Payment ID',
+    'Gateway Mode',
+    'Status',
     'User Name',
     'User Email',
     'User UID',
-    'Current Plan',
     'Requested Plan',
-    'Amount (INR)',
-    'UTR Number',
-    'Transaction Ref',
-    'Promo Code',
+    'Base Amount (INR)',
     'Discount %',
-    'Status',
-    'Admin Note',
+    'Final Amount (INR)',
+    'Promo Code',
+    'Signature Verified',
+    'Method',
+    'Webhook Confirmed',
+    'Refund ID',
+    'Refund Amount (INR)',
+    'Failure / Cancel Reason',
     'Created At',
+    'Paid At',
   ];
-  const safeRequests = Array.isArray(requests) ? requests : [];
-  const rows = safeRequests.map((r) => [
-    r?.id || '',
-    r?.userName || '',
-    r?.userEmail || '',
-    r?.uid || '',
-    (r?.currentPlan || 'free').toUpperCase(),
-    (r?.requestedPlan || 'pro').toUpperCase(),
-    r?.amountInr ?? 0,
-    r?.utrNumber || '',
-    r?.transactionRef || '',
-    r?.promoCode || '',
-    r?.discountPercent ?? 0,
-    (r?.status || 'pending').toUpperCase(),
-    r?.adminNote || '',
-    new Date(Number(r?.createdAt || Date.now())).toISOString(),
+  const safeOrders = Array.isArray(orders) ? orders : [];
+  const rows = safeOrders.map((o) => [
+    o?.orderId || '',
+    o?.paymentId || '',
+    (o?.mode || 'sandbox').toUpperCase(),
+    (o?.status || 'created').toUpperCase(),
+    o?.userName || '',
+    o?.userEmail || '',
+    o?.uid || '',
+    (o?.requestedPlan || 'pro').toUpperCase(),
+    o?.baseAmountInr ?? 0,
+    o?.discountPercent ?? 0,
+    o?.finalAmountInr ?? 0,
+    o?.promoCode || '',
+    o?.signatureVerified ? 'YES' : 'NO',
+    o?.paymentMethod || '',
+    o?.webhookConfirmed ? 'YES' : 'NO',
+    o?.refundId || '',
+    o?.refundAmountInr ?? '',
+    o?.failureReason || o?.cancellationReason || '',
+    new Date(Number(o?.createdAt || Date.now())).toISOString(),
+    o?.paidAt ? new Date(Number(o.paidAt)).toISOString() : '',
   ]);
-  triggerCsvDownload(`ai_memory_pass_payments_utr_${todayStamp()}.csv`, headers, rows);
+  triggerCsvDownload(`ai_memory_pass_razorpay_payments_${todayStamp()}.csv`, headers, rows);
 }
 
 export function downloadTokenLeaderboardCsv(users: UserProfile[]): void {
